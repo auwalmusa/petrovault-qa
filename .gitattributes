@@ -1,0 +1,2 @@
+field_packs/**/*.las -text
+field_packs/**/manifest.json -text

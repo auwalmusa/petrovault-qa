@@ -6,10 +6,17 @@ blind-well integrity). Enforcement order, highest priority first:
 
 1. ``LEAKAGE_DETECTED`` (400) - any leakage-regex hit, requested or uploaded;
 2. ``FORBIDDEN_PREDICTOR`` (400) - reserved / unknown / duplicate predictor;
-3. ``VALIDATION_ERROR`` (400) - empty predictor set;
+3. ``VALIDATION_ERROR`` (400) - empty predictor set, or a well without a usable
+   ``MEASURED_TOC`` target (SPEC 3.4.4);
 4. ``INSUFFICIENT_WELLS`` (422) - Protocol B with < 3 development wells;
-5. ``UNPROCESSABLE_ENTITY`` (422) - holdout aliases a development well;
+5. ``UNPROCESSABLE_ENTITY`` (422) - the holdout shares any normalized physical identifier
+   with a development well, a Protocol A fold contains the reserved holdout, or a
+   development fold's training rows cannot fit the Passey transformer;
 6. ``DATA_GRADE_BLOCKED`` (422) - Data Grade D.
+
+Holdout label isolation: at ``stage="preflight"`` the reserved holdout's
+``MEASURED_TOC`` *values* are never read - only the column's presence is required - so
+holdout labels cannot alter development preflight grading.
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ from typing import Final
 from uuid import UUID
 
 import numpy as np
+import pandas as pd  # type: ignore[import-untyped]
 from sklearn.model_selection import LeaveOneGroupOut  # type: ignore[import-untyped]
 
 from backend.app.assurance.contracts import (
@@ -38,14 +46,22 @@ from backend.app.assurance.drift import evaluate_covariate_drift
 from backend.app.assurance.errors import (
     AssuranceGateError,
     DataGradeBlockedError,
+    FoldIsolationError,
     ForbiddenPredictorRequestError,
     HoldoutAliasError,
     InsufficientWellsError,
     LeakageDetectedError,
 )
+from backend.app.assurance.identity import IdentityResolution, resolve_identities
 from backend.app.assurance.leakage import evaluate_leakage_firewall
-from backend.app.petrophysics.contracts import PHYSICAL_BOUNDS, TARGET_COLUMN
+from backend.app.petrophysics.contracts import (
+    PHYSICAL_BOUNDS,
+    PREDICTOR_ORDER,
+    TARGET_COLUMN,
+)
+from backend.app.petrophysics.errors import PasseyFitError
 from backend.app.petrophysics.loader import LoadedWell
+from backend.app.petrophysics.passey import REQUIRED_COLUMNS, PasseyDeltaLogRTransformer
 
 MIN_DEVELOPMENT_WELLS: Final = 3
 
@@ -65,6 +81,7 @@ _MESSAGES: Final[dict[str, str]] = {
     "VALIDATION_ERROR": "Predictor selection is invalid",
     "INSUFFICIENT_WELLS": "Protocol B requires at least 3 distinct development wells",
     "UNPROCESSABLE_ENTITY": "Holdout well aliases a development well",
+    "FOLD_ISOLATION": "Cross-validation folds violate holdout isolation or cannot fit Passey",
     "DATA_GRADE_BLOCKED": "Data grade D: training and certification blocked",
 }
 
@@ -82,38 +99,85 @@ def logo_folds(group_keys: Sequence[str]) -> list[tuple[list[str], list[str]]]:
     ]
 
 
-def _fold_defects(
-    folds: Sequence[Fold], development_keys: Sequence[str], holdout_key: str | None
-) -> tuple[bool, bool]:
+def _canonical(keys: Sequence[str], resolution: IdentityResolution) -> set[str]:
+    return {resolution.key_to_group.get(str(k), str(k)) for k in keys}
+
+
+def _fold_defects(folds: Sequence[Fold], resolution: IdentityResolution) -> tuple[bool, bool]:
     """Return ``(overlap, non_logo)`` for the supplied CV folds.
 
-    ``overlap``: a well sits on both sides of a fold, or the reserved holdout appears in
-    any fold. ``non_logo``: the folds are not exactly LeaveOneGroupOut over
-    ``development_keys`` - every development ``physical_well_key`` must be the *sole*
-    test group of exactly one fold, with all remaining development wells (and nothing
-    else) in that fold's training side. Empty or incomplete fold lists are non-LOGO.
+    Fold keys are canonicalized through the identity resolution, so two
+    ``physical_well_key`` spellings of one aliased physical well are one group.
+    ``overlap``: a group sits on both sides of a fold, or the reserved holdout (or any
+    development well aliasing it) appears in any fold. ``non_logo``: the folds are not
+    exactly LeaveOneGroupOut over the effective development groups - every group must be
+    the *sole* test group of exactly one fold, with all remaining groups (and nothing
+    else) on that fold's training side. Empty or incomplete fold lists are non-LOGO.
     """
-    expected = set(development_keys)
+    expected = set(resolution.development_groups)
     overlap = False
     non_logo = not folds or len(folds) != len(expected)
     tested: list[str] = []
     for train, test in folds:
-        train_list, test_list = [str(k) for k in train], [str(k) for k in test]
-        train_set, test_set = set(train_list), set(test_list)
-        if train_set & test_set or (
-            holdout_key is not None and holdout_key in train_set | test_set
-        ):
+        train_raw, test_raw = [str(k) for k in train], [str(k) for k in test]
+        if resolution.holdout_keys & (set(train_raw) | set(test_raw)):
             overlap = True
-        if len(test_list) != 1 or len(train_set) != len(train_list):
+        if len(set(train_raw)) != len(train_raw):
+            non_logo = True
+        train_set, test_set = _canonical(train_raw, resolution), _canonical(test_raw, resolution)
+        if train_set & test_set:
+            overlap = True
+        if len(test_set) != 1:
             non_logo = True
             continue
-        held_out = test_list[0]
+        held_out = next(iter(test_set))
         tested.append(held_out)
         if held_out not in expected or train_set != expected - {held_out}:
             non_logo = True
     if sorted(tested) != sorted(expected):
         non_logo = True
     return overlap, non_logo
+
+
+def _holdout_in_folds(folds: Sequence[Fold], resolution: IdentityResolution) -> bool:
+    return any(
+        resolution.holdout_keys & {str(k) for k in (*train, *test)} for train, test in folds
+    )
+
+
+def _unfittable_folds(
+    folds: Sequence[Fold],
+    resolution: IdentityResolution,
+    development_wells: Sequence[LoadedWell],
+    predictors: Sequence[str],
+) -> list[str]:
+    """Held-out label of every fold whose training rows cannot fit Passey DeltaLogR.
+
+    Only relevant when DELTA_LOG_R is derived (``LOG10_RES`` and ``DT`` are predictors).
+    The transformer is actually fit on the pooled training rows of each fold (projected
+    onto the used predictors), so an all-NaN resistivity / sonic / porosity input or a
+    fold without a single paired finite LOG10_RES/DT row is caught at the gate instead of
+    trusting the fold's group-name list. Aliased holdout wells never contribute rows.
+    """
+    if not set(REQUIRED_COLUMNS) <= set(predictors):
+        return []
+    columns = [c for c in PREDICTOR_ORDER if c in predictors]
+    bad: list[str] = []
+    for train, test in folds:
+        train_groups = _canonical(train, resolution)
+        label = ",".join(sorted(_canonical(test, resolution))) or "-"
+        rows = [
+            w.frame.reindex(columns=columns) for i, w in enumerate(development_wells)
+            if resolution.group_of.get(i) in train_groups
+        ]
+        try:
+            if not rows:
+                raise PasseyFitError("Fold has no training rows")
+            PasseyDeltaLogRTransformer().fit(pd.concat(rows, ignore_index=True))
+        except PasseyFitError:
+            if label not in bad:
+                bad.append(label)
+    return bad
 
 
 def evaluate_blind_well_integrity(
@@ -123,38 +187,58 @@ def evaluate_blind_well_integrity(
     *,
     stage: GateStage,
     folds: Sequence[Fold] | None = None,
+    predictors: Sequence[str] | None = None,
 ) -> BlindWellIntegrityCheck:
     """SPEC 5.1.2 ordering: canonicalize -> reserve holdout -> require >= 3 -> LOGO.
 
+    Canonicalization unions wells sharing **any** normalized header identifier (UWI,
+    API, WELLID, WELL_NAME, WELL - see ``assurance.identity``): aliased development
+    wells collapse to one group, and every development well aliasing the reserved
+    holdout is removed from the development set and flagged
+    ``HOLDOUT_ALIASES_DEVELOPMENT_WELL``.
+
     ``folds`` are the (train, test) physical-well keys of the actual CV splits used by
     training. For Protocol B they are verified strictly against LeaveOneGroupOut over
-    the effective development wells (``NON_LOGO_FOLDS`` / ``FOLD_WELL_OVERLAP``).
+    the effective development groups (``NON_LOGO_FOLDS`` / ``FOLD_WELL_OVERLAP``).
     Theoretical LOGO folds are synthesized **only** at ``stage="preflight"`` (before any
     training exists); at ``stage="evaluation"`` missing folds fail the check, so a
-    certificate can never rest on folds that were not actually used. Aliased development
-    wells (same ``physical_well_key``) collapse to one group.
+    certificate can never rest on folds that were not actually used. For Protocol A any
+    supplied fold containing the reserved holdout (or an alias) is ``FOLD_WELL_OVERLAP``.
+
+    With ``predictors`` deriving DELTA_LOG_R, every fold's training rows must fit the
+    Passey transformer (``PASSEY_UNFITTABLE_FOLD``, held-out labels in
+    ``unfittable_folds``).
 
     ``fold_well_overlap`` is ``False`` only when folds were verified overlap-free and the
     holdout does not alias a development well; otherwise it is ``None`` (omitted).
     """
-    holdout_key = holdout_well.physical_well_key if holdout_well is not None else None
-    dev_keys = list(dict.fromkeys(w.physical_well_key for w in development_wells))
+    resolution = resolve_identities(development_wells, holdout_well)
     codes: list[BlindWellFailureCode] = []
-    alias = holdout_key is not None and holdout_key in dev_keys
+    alias = resolution.holdout_aliased
     if alias:
         codes.append("HOLDOUT_ALIASES_DEVELOPMENT_WELL")
     # The holdout is reserved before anything else: never a development group.
-    effective = [k for k in dev_keys if k != holdout_key]
+    effective = resolution.development_groups
+    holdout_key = holdout_well.physical_well_key if holdout_well is not None else None
     test_wells = [holdout_key] if holdout_key is not None else []
     holdout_id = holdout_well.well_id if holdout_well is not None else None
+    unfittable: list[str] = []
 
     if protocol == "A":
+        overlap = folds is not None and _holdout_in_folds(folds, resolution)
+        if overlap:
+            codes.append("FOLD_WELL_OVERLAP")
+        if folds is not None and predictors is not None:
+            unfittable = _unfittable_folds(folds, resolution, development_wells, predictors)
+        if unfittable:
+            codes.append("PASSEY_UNFITTABLE_FOLD")
         return BlindWellIntegrityCheck(
             status="not_applicable", passed=None, protocol="A",
             evaluation_label="within_well_interpolation", cv_strategy="KFold",
             n_development_wells=len(effective), holdout_well_id=holdout_id,
             train_wells=effective, test_wells=test_wells,
-            fold_well_overlap=None if alias else False, failure_codes=codes,
+            fold_well_overlap=None if alias or overlap else False, failure_codes=codes,
+            unfittable_folds=unfittable,
         )
 
     if len(effective) < MIN_DEVELOPMENT_WELLS:
@@ -164,12 +248,16 @@ def evaluate_blind_well_integrity(
     if folds is None:  # evaluation without the folds training actually used
         overlap, non_logo, verified = False, True, False
     else:
-        overlap, non_logo = _fold_defects(folds, effective, holdout_key)
+        overlap, non_logo = _fold_defects(folds, resolution)
         verified = True
+        if predictors is not None:
+            unfittable = _unfittable_folds(folds, resolution, development_wells, predictors)
     if overlap:
         codes.append("FOLD_WELL_OVERLAP")
     if non_logo and "INSUFFICIENT_WELLS" not in codes:
         codes.append("NON_LOGO_FOLDS")
+    if unfittable:
+        codes.append("PASSEY_UNFITTABLE_FOLD")
     passed = not codes
     return BlindWellIntegrityCheck(
         status="passed" if passed else "failed", passed=passed, protocol="B",
@@ -177,7 +265,7 @@ def evaluate_blind_well_integrity(
         n_development_wells=len(effective), holdout_well_id=holdout_id,
         train_wells=effective, test_wells=test_wells,
         fold_well_overlap=False if verified and not (alias or overlap) else None,
-        failure_codes=codes,
+        failure_codes=codes, unfittable_folds=unfittable,
     )
 
 
@@ -215,6 +303,35 @@ def evaluate_physical_bounds(
     return PhysicalBoundsCheck(
         passed=all(s.passed for s in stats.values()), column_stats=stats
     )
+
+
+def _has_finite_target(well: LoadedWell) -> bool:
+    if TARGET_COLUMN not in well.frame.columns:
+        return False
+    return bool(np.isfinite(well.frame[TARGET_COLUMN].to_numpy(dtype=np.float64)).any())
+
+
+def wells_missing_target(
+    development_wells: Sequence[LoadedWell],
+    holdout_well: LoadedWell | None,
+    *,
+    stage: GateStage,
+) -> list[str]:
+    """SPEC 3.4.4: every requested well must carry ``MEASURED_TOC``.
+
+    Development wells need at least one finite target value. The reserved holdout only
+    needs the column at preflight - its label *values* are not read before evaluation
+    (holdout label isolation) - and at least one finite value at evaluation.
+    """
+    missing = [w.well_id for w in development_wells if not _has_finite_target(w)]
+    if holdout_well is not None:
+        present = (
+            TARGET_COLUMN in holdout_well.frame.columns if stage == "preflight"
+            else _has_finite_target(holdout_well)
+        )
+        if not present:
+            missing.append(holdout_well.well_id)
+    return missing
 
 
 def evaluate_washouts(wells: Sequence[LoadedWell]) -> WashoutAnalysisCheck:
@@ -268,13 +385,19 @@ def compute_data_grade(checks: AssuranceChecks) -> DataGrade:
 def _blocking_codes(checks: AssuranceChecks, grade: DataGrade) -> list[str]:
     codes: list[str] = []
     firewall_codes = {v.code for v in checks.leakage_firewall.violations}
+    if checks.physical_bounds.wells_missing_target:
+        firewall_codes.add("VALIDATION_ERROR")
     for code in ("LEAKAGE_DETECTED", "FORBIDDEN_PREDICTOR", "VALIDATION_ERROR"):
         if code in firewall_codes:
             codes.append(code)
-    blind = checks.blind_well_integrity.failure_codes
+    integrity = checks.blind_well_integrity
+    blind = integrity.failure_codes
     if "INSUFFICIENT_WELLS" in blind:
         codes.append("INSUFFICIENT_WELLS")
-    if "HOLDOUT_ALIASES_DEVELOPMENT_WELL" in blind:
+    if (
+        "HOLDOUT_ALIASES_DEVELOPMENT_WELL" in blind or "PASSEY_UNFITTABLE_FOLD" in blind
+        or (integrity.protocol == "A" and "FOLD_WELL_OVERLAP" in blind)
+    ):
         codes.append("UNPROCESSABLE_ENTITY")
     if grade == "D":
         codes.append("DATA_GRADE_BLOCKED")
@@ -308,12 +431,23 @@ def run_red_team_gate(
         all_wells, predictor_columns, development_wells=development_wells
     )
     predictors = list(firewall.predictor_columns_used)
+    # Holdout label isolation: preflight target bounds use development labels only.
+    target_wells = list(development_wells) if stage == "preflight" else all_wells
+    predictor_bounds = evaluate_physical_bounds(all_wells, predictors)
+    target_bounds = evaluate_physical_bounds(target_wells, [TARGET_COLUMN])
     checks = AssuranceChecks(
         leakage_firewall=firewall,
         blind_well_integrity=evaluate_blind_well_integrity(
-            protocol, development_wells, holdout_well, stage=stage, folds=folds
+            protocol, development_wells, holdout_well, stage=stage, folds=folds,
+            predictors=predictors,
         ),
-        physical_bounds=evaluate_physical_bounds(all_wells, [*predictors, TARGET_COLUMN]),
+        physical_bounds=PhysicalBoundsCheck(
+            passed=predictor_bounds.passed and target_bounds.passed,
+            column_stats={**predictor_bounds.column_stats, **target_bounds.column_stats},
+            wells_missing_target=wells_missing_target(
+                development_wells, holdout_well, stage=stage
+            ),
+        ),
         washout_analysis=evaluate_washouts(all_wells),
         covariate_drift=evaluate_covariate_drift(development_wells, holdout_well, predictors),
     )
@@ -332,19 +466,38 @@ def run_red_team_gate(
 
 def _details(code: str, checks: AssuranceChecks) -> list[dict[str, str]]:
     if code in ("LEAKAGE_DETECTED", "FORBIDDEN_PREDICTOR", "VALIDATION_ERROR"):
-        return [
+        found = [
             {"field": "predictor_columns" if v.source == "predictor_columns" else "curves",
              "issue": f"Column '{v.column}' {v.issue}"}
             for v in checks.leakage_firewall.violations if v.code == code
         ]
+        if code == "VALIDATION_ERROR":
+            found += [
+                {"field": "well_ids", "issue": f"well '{w}' has no {TARGET_COLUMN} target"}
+                for w in checks.physical_bounds.wells_missing_target
+            ]
+        return found
     if code == "INSUFFICIENT_WELLS":
         n = checks.blind_well_integrity.n_development_wells
         return [{"field": "well_ids",
                  "issue": f"{n} distinct development wells; at least "
                           f"{MIN_DEVELOPMENT_WELLS} required"}]
     if code == "UNPROCESSABLE_ENTITY":
-        return [{"field": "holdout_well_id",
-                 "issue": "holdout aliases a development well (same physical_well_key)"}]
+        integrity = checks.blind_well_integrity
+        isolation: list[dict[str, str]] = []
+        if "HOLDOUT_ALIASES_DEVELOPMENT_WELL" in integrity.failure_codes:
+            isolation.append({"field": "holdout_well_id",
+                              "issue": "holdout aliases a development well (shared normalized "
+                                       "UWI/API/well-name identifier)"})
+        if integrity.protocol == "A" and "FOLD_WELL_OVERLAP" in integrity.failure_codes:
+            isolation.append({"field": "folds",
+                              "issue": "a supplied fold contains the reserved holdout well"})
+        isolation += [
+            {"field": "folds", "issue": f"fold holding out '{label}' cannot fit the Passey "
+                                        "transformer"}
+            for label in integrity.unfittable_folds
+        ]
+        return isolation
     details: list[dict[str, str]] = []
     for name in ("leakage_firewall", "physical_bounds"):
         if not getattr(checks, name).passed:
@@ -376,7 +529,13 @@ def enforce_gate(result: RedTeamGateResult) -> RedTeamGateResult:
     if result.passed and result.data_grade != "D" and not result.blocking_codes:
         return result
     code = next((c for c in result.blocking_codes if c in _ERRORS), "DATA_GRADE_BLOCKED")
-    raise _ERRORS[code](_MESSAGES[code], _details(code, result.checks), result=result)
+    details = _details(code, result.checks)
+    if code == "UNPROCESSABLE_ENTITY" and (
+        "HOLDOUT_ALIASES_DEVELOPMENT_WELL"
+        not in result.checks.blind_well_integrity.failure_codes
+    ):
+        raise FoldIsolationError(_MESSAGES["FOLD_ISOLATION"], details, result=result)
+    raise _ERRORS[code](_MESSAGES[code], details, result=result)
 
 
 def preflight_gate(
@@ -401,6 +560,9 @@ def certification_gate(result: RedTeamGateResult) -> RedTeamGateResult:
 
     The evaluation-stage blind-well check was computed against the folds training
     actually used (never synthesized), and Grade D / ``passed = False`` always blocks.
+    For Protocol A a supplied fold containing the reserved holdout (or any alias of it)
+    blocks with ``UNPROCESSABLE_ENTITY``; for both protocols a development fold whose
+    training rows cannot fit the Passey transformer blocks likewise.
     """
     if result.stage != "evaluation":
         raise AssuranceGateError(

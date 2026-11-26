@@ -1,8 +1,15 @@
 """Covariate drift detector: two-sample KS test + Cohen's d (docs/SPEC.md Section 4.3).
 
 The reference distribution is the pooled development wells **only**; any development
-well whose ``physical_well_key`` equals the holdout's is excluded from the reference so
-holdout samples can never leak into the reference statistics (SPEC 5.1.2 step 2).
+well sharing *any* normalized physical identifier with the holdout (same UWI, API or WELL
+name, even when one file omits the identifier the other anchors on - see
+``assurance.identity``) is excluded from the reference so holdout samples can never leak
+into the reference statistics (SPEC 5.1.2 step 2).
+
+Order invariance: reference wells are visited in canonical order and pooled samples are
+sorted before any statistic, and means/variances use exactly rounded sums
+(``math.fsum``), so reordering the same development wells always yields bit-identical
+KS statistics, Cohen's d and Data Grade.
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ from backend.app.assurance.contracts import (
     DriftFlag,
     DriftSeverity,
 )
+from backend.app.assurance.identity import resolve_identities
 from backend.app.petrophysics.loader import LoadedWell
 
 FloatArray = npt.NDArray[np.float64]
@@ -46,8 +54,9 @@ def classify_drift(p_value: float, effect_size: float, alpha: float = DRIFT_ALPH
 
 
 def _finite(values: npt.ArrayLike) -> FloatArray:
+    """Finite samples, sorted ascending (canonical order for every downstream statistic)."""
     arr: FloatArray = np.asarray(values, dtype=np.float64).ravel()
-    finite: FloatArray = arr[np.isfinite(arr)]
+    finite: FloatArray = np.sort(arr[np.isfinite(arr)], kind="stable")
     return finite
 
 
@@ -58,10 +67,17 @@ def _is_constant(values: FloatArray) -> bool:
 
 
 def _spread(values: FloatArray) -> tuple[float, float]:
-    """``(mean, population variance)``; a constant group has exactly zero variance."""
+    """``(mean, population variance)`` from exactly rounded sums (order-invariant).
+
+    A constant group (up to float noise) has exactly zero variance; its mean is still the
+    exact pooled mean, never an order-dependent sample such as ``values[0]``.
+    """
+    n = int(values.size)
+    mean = math.fsum(values.tolist()) / n
     if _is_constant(values):
-        return float(values[0]), 0.0
-    return float(np.mean(values)), float(np.var(values))
+        return mean, 0.0
+    deviations = values - mean
+    return mean, math.fsum((deviations * deviations).tolist()) / n
 
 
 def detect_drift(
@@ -138,8 +154,9 @@ def evaluate_covariate_drift(
     its flag (``n_test = 0``) and is listed in ``holdout_missing_features`` - it is never
     dropped from the development features.
     """
-    holdout_key = holdout_well.physical_well_key if holdout_well is not None else None
-    reference = [w for w in development_wells if w.physical_well_key != holdout_key]
+    reference = resolve_identities(development_wells, holdout_well).reference_wells(
+        development_wells
+    )
     ref_keys = sorted({w.physical_well_key for w in reference})
     ref_label = ",".join(ref_keys)
     if holdout_well is None:

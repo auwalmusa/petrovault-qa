@@ -45,7 +45,8 @@ Protocol = Literal["A", "B"]
 GateStage = Literal["preflight", "evaluation"]
 ViolationCode = Literal["LEAKAGE_DETECTED", "FORBIDDEN_PREDICTOR", "VALIDATION_ERROR"]
 BlindWellFailureCode = Literal["INSUFFICIENT_WELLS", "HOLDOUT_ALIASES_DEVELOPMENT_WELL",
-                               "FOLD_WELL_OVERLAP", "NON_LOGO_FOLDS"]
+                               "FOLD_WELL_OVERLAP", "NON_LOGO_FOLDS",
+                               "PASSEY_UNFITTABLE_FOLD"]
 
 
 class _Contract(BaseModel):
@@ -140,6 +141,8 @@ class BlindWellIntegrityCheck(_Contract):
     test_wells: list[str] = Field(default_factory=list)
     fold_well_overlap: Literal[False] | None = None
     failure_codes: list[BlindWellFailureCode] = Field(default_factory=list)
+    # Diagnostic: held-out group of each fold whose training rows cannot fit Passey.
+    unfittable_folds: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _consistent(self) -> BlindWellIntegrityCheck:
@@ -177,6 +180,8 @@ class ColumnBoundsStats(_Contract):
 class PhysicalBoundsCheck(_Contract):
     passed: bool
     column_stats: dict[str, ColumnBoundsStats]
+    # Diagnostic (SPEC 3.4.4): wells lacking a usable MEASURED_TOC target.
+    wells_missing_target: list[str] = Field(default_factory=list)
 
 
 class WashoutAnalysisCheck(_Contract):

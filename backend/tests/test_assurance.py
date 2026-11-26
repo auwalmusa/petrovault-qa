@@ -16,6 +16,7 @@ import json
 import math
 import struct
 import threading
+import time
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
@@ -44,6 +45,7 @@ from backend.app.assurance import (
     DriftFlag,
     Ed25519CheckpointSigner,
     Ed25519CheckpointVerifier,
+    FoldIsolationError,
     ForbiddenPredictorRequestError,
     HoldoutAliasError,
     InMemoryAnchorStore,
@@ -74,10 +76,12 @@ from backend.app.assurance import (
     format_timestamp,
     logo_folds,
     preflight_gate,
+    resolve_identities,
     run_red_team_gate,
     verify_chain,
 )
 from backend.app.assurance.canonical_json import dumps
+from backend.app.assurance.leakage import provenance_key
 from backend.app.assurance.ledger import (
     anchor_key,
     checkpoint_signing_input,
@@ -85,7 +89,7 @@ from backend.app.assurance.ledger import (
     load_canonical_payload,
 )
 from backend.app.petrophysics import LoadedWell, load_las
-from backend.app.petrophysics.mnemonics import normalize_mnemonic
+from backend.app.petrophysics.mnemonics import is_leaky_mnemonic, normalize_mnemonic
 
 PACK = Path(__file__).resolve().parents[2] / "field_packs" / "synthetic_frontier"
 PREDICTORS = ["GR", "RHOB", "NPHI", "DT", "LOG10_RES", "CALI"]
@@ -132,6 +136,14 @@ def _gate(
     return run_red_team_gate(
         experiment_id=EXPERIMENT_ID, development_wells=dev, holdout_well=holdout, **params
     )
+
+
+def _prov(fw: LeakageFirewallCheck, well_id: str, canonical: str) -> CurveProvenance:
+    """The single provenance entry of one well/canonical (keys are version-qualified)."""
+    hits = [v for k, v in fw.curve_provenance.items()
+            if k.startswith(f"{well_id}@") and k.endswith(f"/{canonical}")]
+    assert len(hits) == 1
+    return hits[0]
 
 
 # ============================================================ Red-Team Gate end-to-end
@@ -184,8 +196,8 @@ def test_clean_pack_other_checks(clean_result: RedTeamGateResult) -> None:
     assert fw.excluded_identifiers == ["WELL_ID", "DEPTH_M"]
     assert "WELL_ID" not in fw.predictor_columns_used
     assert "DEPTH_M" not in fw.predictor_columns_used
-    assert fw.curve_provenance["SYN_WELL_01/LOG10_RES"].source_name == "RES_DEEP"
-    assert fw.curve_provenance["SYN_WELL_04/MEASURED_TOC"].canonical_name == "MEASURED_TOC"
+    assert _prov(fw, "SYN_WELL_01", "LOG10_RES").source_name == "RES_DEEP"
+    assert _prov(fw, "SYN_WELL_04", "MEASURED_TOC").canonical_name == "MEASURED_TOC"
 
     assert c.physical_bounds.passed
     assert set(c.physical_bounds.column_stats) == {*PREDICTORS, "MEASURED_TOC"}
@@ -1909,3 +1921,391 @@ def test_fold_well_overlap_is_const_false_when_emitted(
                                                 "fold_well_overlap": True})
     with pytest.raises(ValidationError):  # a passing check must carry verified folds
         BlindWellIntegrityCheck.model_validate({**b, "fold_well_overlap": None})
+
+
+# ============================================================ T-09 Sprint 1 cross-module audit
+
+
+FULLWIDTH_TOC_GR = "GR：ｔｏｃ"  # "GR：ｔｏｃ"
+
+
+def _pack_text(name: str) -> str:
+    return (PACK / f"{name}.las").read_text(encoding="utf-8")
+
+
+def _load_text(text: str, **kwargs: Any) -> LoadedWell:
+    return load_las(text.encode("utf-8"), **kwargs)
+
+
+def _with_identity(name: str, *, uwi: str | None, well: str | None) -> LoadedWell:
+    """A pack well whose ~Well section carries only the given UWI / WELL identifiers."""
+    lines: list[str] = []
+    for line in _pack_text(name).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("UWI ."):
+            if uwi is None:
+                continue
+            line = f" UWI .           {uwi} : UNIQUE WELL ID"
+        elif stripped.startswith("WELL."):
+            if well is None:
+                continue
+            line = f" WELL.           {well} : WELL"
+        lines.append(line)
+    return _load_text("\n".join(lines) + "\n")
+
+
+# ---------------------------------------------------- Critical #1: UWI vs WELL aliasing
+
+
+@pytest.mark.parametrize(("dev_ids", "holdout_ids"), [
+    # Development file anchors on its UWI; the holdout omits UWI but shares the WELL name.
+    ({"uwi": "42-001-00001", "well": "FRONTIER-1"}, {"uwi": None, "well": "Frontier 1"}),
+    # Development file carries only WELL; the holdout anchors on a UWI + the same WELL.
+    ({"uwi": None, "well": "FRONTIER-1"}, {"uwi": "42-001-00001", "well": "FRONTIER_1"}),
+])
+def test_uwi_only_vs_well_only_holdout_alias_is_rejected(
+    dev: list[LoadedWell], holdout: LoadedWell,
+    dev_ids: dict[str, str | None], holdout_ids: dict[str, str | None],
+) -> None:
+    aliased_dev = _with_identity("SYN_WELL_01", **dev_ids)
+    redrill = _with_identity("SYN_WELL_01", **holdout_ids)
+    # The trap: precedence-selected keys differ, so key equality alone misses the alias.
+    assert aliased_dev.physical_well_key != redrill.physical_well_key
+    assert aliased_dev.identity_tokens & redrill.identity_tokens == {"FRONTIER1"}
+
+    developments = [aliased_dev, dev[1], dev[2], holdout]
+    result = _gate(developments, redrill)
+    b = result.checks.blind_well_integrity
+    assert b.failure_codes == ["HOLDOUT_ALIASES_DEVELOPMENT_WELL"]
+    assert b.status == "failed" and b.fold_well_overlap is None
+    assert aliased_dev.physical_well_key not in b.train_wells
+    assert b.n_development_wells == 3
+    assert result.blocking_codes == ["UNPROCESSABLE_ENTITY", "DATA_GRADE_BLOCKED"]
+    with pytest.raises(HoldoutAliasError) as exc:
+        enforce_gate(result)
+    assert exc.value.code == "UNPROCESSABLE_ENTITY" and exc.value.http_status == 422
+    assert exc.value.details[0]["field"] == "holdout_well_id"
+
+    # The aliased development well is excluded from the drift reference statistics.
+    drift = result.checks.covariate_drift
+    assert aliased_dev.physical_well_key not in drift.reference_distribution.split(",")
+    unaliased = evaluate_covariate_drift([dev[1], dev[2], holdout], redrill, PREDICTORS)
+    assert drift.drift_flags == unaliased.drift_flags
+    expected_n = sum(len(w.frame) for w in (dev[1], dev[2], holdout))
+    assert all(f.n_reference == expected_n for f in drift.drift_flags if f.feature == "GR")
+
+    # Protocol A rejects the same alias.
+    protocol_a = _gate(developments, redrill, protocol="A")
+    assert protocol_a.blocking_codes[0] == "UNPROCESSABLE_ENTITY"
+    with pytest.raises(HoldoutAliasError):
+        enforce_gate(protocol_a)
+
+
+def test_development_wells_sharing_well_name_collapse_to_one_group(
+    dev: list[LoadedWell], holdout: LoadedWell
+) -> None:
+    uwi_file = _with_identity("SYN_WELL_01", uwi="42-001-00001", well="FRONTIER-1")
+    name_file = _with_identity("SYN_WELL_01", uwi=None, well="FRONTIER 1")
+    resolution = resolve_identities([uwi_file, name_file, dev[1]], holdout)
+    assert resolution.development_groups == sorted(["4200100001", "SYNWELL02"])
+    assert not resolution.holdout_aliased
+    result = _gate([uwi_file, name_file, dev[1]], holdout)
+    assert result.checks.blind_well_integrity.n_development_wells == 2
+    assert result.blocking_codes[0] == "INSUFFICIENT_WELLS"
+    # Training that grouped the alias under both keys separately splits one physical well.
+    folds = [(["FRONTIER1", "SYNWELL02"], ["4200100001"]),
+             (["4200100001", "SYNWELL02"], ["FRONTIER1"]),
+             (["4200100001", "FRONTIER1"], ["SYNWELL02"])]
+    b = _gate([uwi_file, name_file, dev[1], dev[2]], holdout, stage="evaluation",
+              folds=folds).checks.blind_well_integrity
+    assert "FOLD_WELL_OVERLAP" in b.failure_codes
+
+
+def test_holdout_alias_in_fold_keys_is_overlap(
+    dev: list[LoadedWell], holdout: LoadedWell
+) -> None:
+    aliased_dev = _with_identity("SYN_WELL_01", uwi="42-001-00001", well="FRONTIER-1")
+    redrill = _with_identity("SYN_WELL_01", uwi=None, well="FRONTIER-1")
+    resolution = resolve_identities([aliased_dev, *dev[1:], holdout], redrill)
+    assert resolution.holdout_keys == {"4200100001", "FRONTIER1"}
+    folds = [(["4200100001", "SYNWELL03", "SYNWELL04"], ["SYNWELL02"])]
+    b = _gate([aliased_dev, *dev[1:], holdout], redrill, stage="evaluation",
+              folds=folds).checks.blind_well_integrity
+    assert "FOLD_WELL_OVERLAP" in b.failure_codes
+
+
+# ---------------------------------------------------- High #1: certification folds
+
+
+def test_protocol_a_certification_rejects_holdout_in_training_fold(
+    dev: list[LoadedWell], holdout: LoadedWell
+) -> None:
+    folds = [(["SYNWELL01", "SYNWELL02", "SYNWELL04"], ["SYNWELL03"])]
+    result = _gate(dev, holdout, protocol="A", stage="evaluation", folds=folds)
+    b = result.checks.blind_well_integrity
+    assert (b.status, b.passed, b.protocol) == ("not_applicable", None, "A")
+    assert b.failure_codes == ["FOLD_WELL_OVERLAP"] and b.fold_well_overlap is None
+    assert result.blocking_codes == ["UNPROCESSABLE_ENTITY"] and not result.passed
+    with pytest.raises(FoldIsolationError) as exc:
+        certification_gate(result)
+    assert not isinstance(exc.value, HoldoutAliasError)
+    assert (exc.value.code, exc.value.http_status) == ("UNPROCESSABLE_ENTITY", 422)
+    assert exc.value.details == [
+        {"field": "folds", "issue": "a supplied fold contains the reserved holdout well"}
+    ]
+    # Row-level folds over the development wells only still certify.
+    clean = _gate(dev, holdout, protocol="A", stage="evaluation",
+                  folds=[(DEV_KEYS, DEV_KEYS)])
+    assert certification_gate(clean) is clean
+
+
+def _blank(well: LoadedWell, *columns: str) -> LoadedWell:
+    return dataclasses.replace(well, frame=well.frame.assign(**dict.fromkeys(columns, np.nan)))
+
+
+@pytest.mark.parametrize("blanking", [
+    {1: ("DT",), 2: ("DT",)},          # all-NaN sonic in the fold holding out SYNWELL01
+    {1: ("DT",), 2: ("LOG10_RES",)},   # each log finite, but no paired LOG10_RES/DT row
+    {1: ("NPHI",), 2: ("NPHI",)},      # all-NaN porosity input in the training fold
+])
+def test_certification_rejects_fold_that_cannot_fit_passey(
+    dev: list[LoadedWell], holdout: LoadedWell, blanking: dict[int, tuple[str, ...]]
+) -> None:
+    wells = [_blank(w, *blanking[i]) if i in blanking else w for i, w in enumerate(dev)]
+    result = _gate(wells, holdout, stage="evaluation", folds=DEV_LOGO_FOLDS)
+    b = result.checks.blind_well_integrity
+    # The group-name lists are perfect LOGO; only an actual fit exposes the defect.
+    assert b.failure_codes == ["PASSEY_UNFITTABLE_FOLD"]
+    assert b.unfittable_folds == ["SYNWELL01"]
+    assert result.checks.physical_bounds.passed  # pooled columns still have values
+    assert result.blocking_codes == ["UNPROCESSABLE_ENTITY", "DATA_GRADE_BLOCKED"]
+    with pytest.raises(FoldIsolationError) as exc:
+        certification_gate(result)
+    assert exc.value.details == [{"field": "folds", "issue": "fold holding out 'SYNWELL01' "
+                                                             "cannot fit the Passey transformer"}]
+    # Without DELTA_LOG_R (no DT predictor) there is no Passey fit to validate.
+    no_passey = _gate(wells, holdout, stage="evaluation", folds=DEV_LOGO_FOLDS,
+                      predictor_columns=["GR", "RHOB", "LOG10_RES"])
+    assert no_passey.checks.blind_well_integrity.unfittable_folds == []
+
+
+def test_protocol_a_unfittable_fold_and_empty_training_side(
+    dev: list[LoadedWell], holdout: LoadedWell
+) -> None:
+    result = _gate(dev, holdout, protocol="A", stage="evaluation",
+                   folds=[([], ["SYNWELL01"])])
+    b = result.checks.blind_well_integrity
+    assert b.failure_codes == ["PASSEY_UNFITTABLE_FOLD"] and b.unfittable_folds == ["SYNWELL01"]
+    with pytest.raises(FoldIsolationError):
+        certification_gate(result)
+
+
+# ---------------------------------------------------- High #2: unified NFKC screening
+
+
+def test_fullwidth_las_curve_blocked_identically_at_ingest_and_preflight(
+    dev: list[LoadedWell], holdout: LoadedWell
+) -> None:
+    text = _pack_text("SYN_WELL_02").replace(" GR.GAPI ", f" {FULLWIDTH_TOC_GR}.GAPI ", 1)
+    smuggled = _load_text(text)
+    stored = FULLWIDTH_TOC_GR.upper()
+    assert smuggled.validation.blocked_columns == [stored]  # ingest
+    assert is_leaky_mnemonic(stored)
+    assert classify_column(stored)[1] == "LEAKAGE_DETECTED"
+    result = _gate([dev[0], smuggled, dev[2]], holdout)  # preflight
+    assert result.blocking_codes[0] == "LEAKAGE_DETECTED"
+    # The gate re-screens every raw uploaded name, even if the loader's verdict is lost.
+    laundered = dataclasses.replace(
+        smuggled, error_codes=(),
+        validation=smuggled.validation.model_copy(
+            update={"blocked_columns": [], "is_valid": True, "errors": []}
+        ),
+    )
+    fw = evaluate_leakage_firewall([dev[0], laundered, dev[2]])
+    assert [(v.column, v.code, v.source, v.well_id) for v in fw.violations] == [
+        (stored, "LEAKAGE_DETECTED", "uploaded_curve", laundered.well_id)
+    ]
+    assert fw.blocked_columns == [stored] and not fw.passed
+
+
+def test_raw_curve_screen_exempts_target_and_flags_reserved(dev: list[LoadedWell]) -> None:
+    well = dataclasses.replace(dev[0], source_curves=("DEPTH", "GR", "TOC", "UWI", "DLR"))
+    fw = evaluate_leakage_firewall([well])
+    assert [(v.column, v.code) for v in fw.violations] == [("UWI", "FORBIDDEN_PREDICTOR")]
+    tagged = dataclasses.replace(dev[0], source_curves=("DELTA_LOG_R",))
+    assert evaluate_leakage_firewall([tagged]).violations[0].code == "FORBIDDEN_PREDICTOR"
+
+
+@pytest.mark.parametrize("name", [*FULLWIDTH_LEAKS, FULLWIDTH_TOC_GR, "GR", "RES_DEEP"])
+def test_loader_and_gate_share_one_leakage_screen(name: str) -> None:
+    assert is_leaky_mnemonic(name) == (classify_column(name)[1] == "LEAKAGE_DETECTED")
+
+
+# ---------------------------------------------------- High #3: order-invariant drift
+
+
+def test_drift_is_invariant_to_development_well_order(
+    dev: list[LoadedWell], holdout: LoadedWell
+) -> None:
+    baseline = _gate(dev, holdout)
+    for order in itertools.permutations(dev):
+        result = _gate(list(order), holdout)
+        assert result.checks.covariate_drift == baseline.checks.covariate_drift
+        assert result.data_grade == baseline.data_grade
+        assert result.checks.blind_well_integrity.train_wells == DEV_KEYS
+
+
+def test_detect_drift_is_bit_identical_under_reordering() -> None:
+    rng = np.random.default_rng(20261126)
+    reference = np.concatenate([np.full(997, 1e8 + 0.1), rng.normal(1e8, 1e-3, 3)])
+    near_constant = np.full(500, 40.1) + np.repeat([0.0, 1e-14], 250)
+    test = rng.normal(1e8, 2e-3, 50)
+    flags = {
+        (detect_drift(rng.permutation(reference), test, feature="X").model_dump_json(),
+         detect_drift(rng.permutation(near_constant), [40.2] * 10,
+                      feature="Y").model_dump_json())
+        for _ in range(25)
+    }
+    assert len(flags) == 1
+
+
+# ---------------------------------------------------- High #4: serialized checkpoints
+
+
+class _SlowSigner:
+    """Widens the verify -> sign -> WORM put window so racing checkpoints overlap."""
+
+    def __init__(self, inner: Ed25519CheckpointSigner) -> None:
+        self._inner = inner
+        self.key_id = inner.key_id
+
+    def sign(self, message: bytes) -> bytes:
+        time.sleep(0.05)
+        return self._inner.sign(message)
+
+
+def test_concurrent_checkpoints_are_serialized_per_partition(env: LedgerEnv) -> None:
+    env.append(TENANT_A, 3)
+    env.append(TENANT_B, 2)
+    signer = _SlowSigner(env.signer)
+    workers = 4
+    barrier = threading.Barrier(workers + 1)
+    rows: list[LedgerCheckpoint] = []
+    errors: list[Exception] = []
+
+    def run(tenant: str) -> None:
+        barrier.wait()
+        try:
+            rows.append(env.ledger.checkpoint(tenant, signer, env.verifier,
+                                              actor_id="svc-anchor", event_id=uuid.uuid4()))
+        except Exception as exc:  # noqa: BLE001 - collected and asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(TENANT_A,)) for _ in range(workers - 1)]
+    threads.append(threading.Thread(target=run, args=(TENANT_B,)))
+    for t in threads:
+        t.start()
+    barrier.wait()
+    for t in threads:
+        t.join(timeout=30)
+    assert errors == []
+    tenant_a = sorted(r.sequence for r in rows if r.tenant_id == TENANT_A)
+    # Each queued caller anchors the head that includes the previous ledger.checkpoint.
+    assert tenant_a == [3, 4, 5]
+    # Exactly one WORM version per anchored sequence: no diverging writes.
+    for key, versions in env.anchors._objects.items():
+        assert len(versions) == 1, key
+    assert _anchor_versions(env, TENANT_A) == 3 and _anchor_versions(env, TENANT_B) == 1
+    for tenant in (TENANT_A, TENANT_B):
+        result = env.ledger.verify(tenant, env.verifier)
+        assert result.valid and result.break_reason is None
+
+
+# ---------------------------------------------------- Medium #1: targets & label isolation
+
+
+def test_targetless_wells_are_rejected_at_preflight(
+    dev: list[LoadedWell], holdout: LoadedWell
+) -> None:
+    targetless_holdout = dataclasses.replace(
+        holdout, frame=holdout.frame.drop(columns=["MEASURED_TOC"])
+    )
+    result = _gate(dev, targetless_holdout)
+    assert result.checks.physical_bounds.wells_missing_target == [holdout.well_id]
+    assert result.blocking_codes[0] == "VALIDATION_ERROR" and not result.passed
+    with pytest.raises(AssuranceGateError) as exc:
+        enforce_gate(result)
+    assert exc.value.code == "VALIDATION_ERROR"
+    assert exc.value.details == [{"field": "well_ids",
+                                  "issue": f"well '{holdout.well_id}' has no MEASURED_TOC target"}]
+    # A development well whose target is entirely null is rejected too.
+    blank_dev = _blank(dev[1], "MEASURED_TOC")
+    missing = _gate([dev[0], blank_dev, dev[2]], holdout).checks.physical_bounds
+    assert missing.wells_missing_target == [dev[1].well_id]
+
+
+def test_holdout_labels_do_not_alter_preflight_grading(
+    dev: list[LoadedWell], holdout: LoadedWell, clean_result: RedTeamGateResult
+) -> None:
+    oob = {**holdout.validation.out_of_bounds_counts, "MEASURED_TOC": 7}
+    poisoned = dataclasses.replace(
+        _blank(holdout, "MEASURED_TOC"),
+        validation=holdout.validation.model_copy(update={"out_of_bounds_counts": oob}),
+    )
+    preflight = _gate(dev, poisoned)
+    assert preflight.checks == clean_result.checks
+    assert (preflight.data_grade, preflight.passed) == (
+        clean_result.data_grade, clean_result.passed
+    )
+    toc = preflight.checks.physical_bounds.column_stats["MEASURED_TOC"]
+    assert toc.total_count == sum(len(w.frame) for w in dev)  # development labels only
+    # At evaluation the holdout's labels are scored and must be usable.
+    evaluated = _gate(dev, poisoned, stage="evaluation", folds=DEV_LOGO_FOLDS)
+    assert evaluated.checks.physical_bounds.wells_missing_target == [holdout.well_id]
+    assert not evaluated.checks.physical_bounds.column_stats["MEASURED_TOC"].passed
+    assert evaluated.data_grade == "D"
+
+
+# ---------------------------------------------------- Medium #2: null-depth OOB rows
+
+
+def test_null_depth_out_of_bounds_row_cannot_force_grade_d(
+    dev: list[LoadedWell], holdout: LoadedWell, clean_result: RedTeamGateResult
+) -> None:
+    lines = _pack_text("SYN_WELL_02").splitlines()
+    row = lines.index("~ASCII") + 2  # an interior data row
+    tokens = lines[row].split()
+    tokens[0], tokens[1], tokens[5] = "-999.25", "9000.0", "-5.0"  # depth, GR, RES_DEEP
+    lines[row] = "   ".join(tokens)
+    well = _load_text("\n".join(lines) + "\n")
+    assert well.validation.row_count == len(dev[1].frame) - 1
+    assert well.validation.out_of_bounds_counts["GR"] == 0
+    assert well.validation.out_of_bounds_counts["LOG10_RES"] == 0
+    result = _gate([dev[0], well, dev[2]], holdout)
+    assert result.checks.physical_bounds.passed
+    assert result.data_grade == clean_result.data_grade != "D"
+
+
+# ---------------------------------------------------- Medium #3: versioned provenance
+
+
+def test_provenance_keeps_every_upload_version_order_invariant(dev: list[LoadedWell]) -> None:
+    ild_text = _pack_text("SYN_WELL_01").replace(" RES_DEEP.OHMM ", " ILD.OHMM      ", 1)
+    ild = _load_text(ild_text)
+    assert ild.well_id == dev[0].well_id and ild.curve_version != dev[0].curve_version
+    assert dev[0].curve_version == hashlib.sha256(
+        (PACK / "SYN_WELL_01.las").read_bytes()
+    ).hexdigest()
+    first = evaluate_leakage_firewall([dev[0], ild, dev[1]])
+    second = evaluate_leakage_firewall([ild, dev[1], dev[0]])
+    assert list(first.curve_provenance.items()) == list(second.curve_provenance.items())
+    assert list(first.curve_provenance) == sorted(first.curve_provenance)
+    res = {k: v.source_name for k, v in first.curve_provenance.items()
+           if k.startswith(f"{ild.well_id}@") and k.endswith("/LOG10_RES")}
+    assert res == {
+        provenance_key(dev[0], "LOG10_RES"): "RES_DEEP",
+        provenance_key(ild, "LOG10_RES"): "ILD",
+    }
+    assert provenance_key(dev[0], "GR") == f"SYN_WELL_01@{dev[0].curve_version}/GR"
+    unversioned = dataclasses.replace(dev[0], curve_version="")
+    assert provenance_key(unversioned, "GR") == "SYN_WELL_01@unversioned/GR"

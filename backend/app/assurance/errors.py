@@ -58,11 +58,21 @@ class InsufficientWellsError(AssuranceGateError):
     http_status = 422
 
 
-class HoldoutAliasError(AssuranceGateError):
-    """The reserved holdout aliases a development well via ``physical_well_key`` (422)."""
+class FoldIsolationError(AssuranceGateError):
+    """Reserved-holdout / CV-fold isolation is violated (422).
+
+    Raised when a supplied fold places the reserved holdout (or an alias of it) in a
+    Protocol A fold, or a development fold's training rows cannot fit the Passey
+    transformer.
+    """
 
     code = "UNPROCESSABLE_ENTITY"
     http_status = 422
+
+
+class HoldoutAliasError(FoldIsolationError):
+    """The reserved holdout shares a normalized physical identifier with a development
+    well (same UWI / API / WELL name, even if one file omits the other's anchor) (422)."""
 
 
 class DataGradeBlockedError(AssuranceGateError):

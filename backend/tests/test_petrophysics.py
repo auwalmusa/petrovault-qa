@@ -9,6 +9,7 @@ and SPEC 2.7 fold isolation of the Passey DeltaLogR transformer.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import math
 from collections.abc import Sequence
@@ -50,6 +51,7 @@ from backend.app.petrophysics import (
     analyze_washouts,
     detect_washouts,
     is_leaky,
+    is_leaky_mnemonic,
     load_las,
     normalize_mnemonic,
     physical_well_key,
@@ -1356,3 +1358,89 @@ def test_passey_non_numeric_column_rejected() -> None:
     x = _passey_x(GR=["a", "b", "c"])
     with pytest.raises(PasseyFitError, match="not numeric"):
         PasseyDeltaLogRTransformer().fit(x)
+
+
+# ============================================================ T-09 Sprint 1 cross-module audit
+
+FULLWIDTH_TOC_GR = "GR：ｔｏｃ"  # "GR：ｔｏｃ" -> NFKC "GR:toc" -> normalized "GR"
+
+
+@pytest.mark.parametrize(
+    ("well", "key", "identifiers"),
+    [
+        ({"UWI": "42-123-45678", "WELL": "FRONTIER 7"}, "4212345678",
+         {"UWI": "4212345678", "WELL": "FRONTIER7"}),
+        ({"WELL": "FRONTIER 7"}, "FRONTIER7", {"WELL": "FRONTIER7"}),
+    ],
+)
+def test_identity_preserves_every_header_identifier(
+    well: dict[str, str], key: str, identifiers: dict[str, str]
+) -> None:
+    """Critical #1: every normalized header id survives next to physical_well_key."""
+    loaded = load_bytes(make_las([("DEPT", "M"), ("GR", "GAPI")],
+                                 [[1000.0, 80.0], [1001.0, 81.0]], well=well))
+    assert loaded.physical_well_key == key
+    assert loaded.identity is not None
+    assert loaded.identity.header_identifiers == identifiers
+    assert loaded.identity.tokens == tuple(sorted({key, *identifiers.values()}))
+    assert "FRONTIER7" in loaded.identity_tokens
+    # A caller override changes only the display id, never the identity tokens.
+    renamed = load_bytes(make_las([("DEPT", "M"), ("GR", "GAPI")],
+                                  [[1000.0, 80.0], [1001.0, 81.0]], well=well),
+                         well_id="display-only")
+    assert renamed.identity_tokens == loaded.identity_tokens
+
+
+def test_identity_tokens_fallback_without_identity() -> None:
+    loaded = load_bytes(make_las(STD_CURVES[:2], [[1000.0, 80.0], [1001.0, 81.0]]))
+    bare = dataclasses.replace(loaded, identity=None)
+    assert bare.identity_tokens == frozenset({loaded.physical_well_key})
+
+
+def test_fullwidth_leaky_curve_blocked_at_ingest() -> None:
+    """High #2: NFKC runs before regex + suffix stripping inside the loader."""
+    assert normalize_mnemonic(FULLWIDTH_TOC_GR) == "GR"  # the old bypass
+    assert is_leaky_mnemonic(FULLWIDTH_TOC_GR)
+    loaded = load_bytes(make_las(
+        [("DEPT", "M"), (FULLWIDTH_TOC_GR, "GAPI"), ("RHOB", "G/C3")],
+        [[1000.0, 80.0, 2.4], [1001.0, 81.0, 2.5]],
+    ))
+    stored = FULLWIDTH_TOC_GR.upper()  # lasio upper-cases mnemonics: still leaky
+    assert loaded.source_curves == ("DEPT", stored, "RHOB")
+    assert loaded.validation.blocked_columns == [stored]
+    assert loaded.error_codes == ("LEAKAGE_DETECTED",)
+    assert not loaded.validation.is_valid
+    assert "GR" not in loaded.frame.columns and "GR" not in loaded.validation.curve_provenance
+    with pytest.raises(RejectedWellError):
+        loaded.predictor_frame()
+
+
+def test_fullwidth_leaky_depth_index_blocked_at_ingest() -> None:
+    index = "DEPT：ｓ１"  # "DEPT：ｓ１" still resolves to DEPTH_M
+    loaded = load_bytes(make_las([(index, "M"), ("GR", "GAPI")],
+                                 [[1000.0, 80.0], [1001.0, 81.0]]))
+    assert loaded.validation.blocked_columns == [index.upper()]
+    assert loaded.error_codes == ("LEAKAGE_DETECTED",)
+
+
+def test_null_depth_rows_dropped_before_out_of_bounds_counting() -> None:
+    """Medium #2: a discarded null-depth row can never count as out-of-bounds."""
+    rows = [[1000.0, 80.0, 10.0], [-999.25, 9000.0, -5.0], [1001.0, 82.0, 12.0]]
+    loaded = load_bytes(make_las([("DEPT", "M"), ("GR", "GAPI"), ("RES_DEEP", "OHMM")], rows))
+    v = loaded.validation
+    assert v.row_count == 2
+    assert v.out_of_bounds_counts == {"GR": 0, "LOG10_RES": 0}
+    assert v.null_counts == {"DEPTH_M": 1, "GR": 0, "LOG10_RES": 0}
+    assert not any("physical bounds" in w or "non-positive" in w for w in v.warnings)
+    assert any("null depth rejected" in w for w in v.warnings)
+    # Control: the same out-of-range value on a kept row is still counted.
+    kept = load_bytes(make_las([("DEPT", "M"), ("GR", "GAPI")],
+                               [[1000.0, 80.0], [1000.5, 9000.0], [1001.0, 82.0]]))
+    assert kept.validation.out_of_bounds_counts["GR"] == 1
+
+
+def test_curve_version_is_content_addressed() -> None:
+    data = make_las(STD_CURVES[:2], [[1000.0, 80.0], [1001.0, 81.0]])
+    other = make_las(STD_CURVES[:2], [[1000.0, 80.0], [1001.0, 81.5]])
+    assert load_bytes(data).curve_version == hashlib.sha256(data).hexdigest()
+    assert load_bytes(other).curve_version != load_bytes(data).curve_version

@@ -11,6 +11,7 @@ from backend.app.petrophysics.contracts import (
     CurveValidationResult,
     WashoutAnalysis,
     WashoutInterval,
+    WellIdentity,
     is_leaky,
 )
 from backend.app.petrophysics.errors import (
@@ -35,6 +36,7 @@ from backend.app.petrophysics.loader import (
 from backend.app.petrophysics.mnemonics import (
     ALIAS_REGISTRY,
     ALIAS_REGISTRY_VERSION,
+    is_leaky_mnemonic,
     normalize_mnemonic,
     physical_well_key,
     resolve_mnemonic,
@@ -68,9 +70,11 @@ __all__ = [
     "UnsupportedUnitError",
     "WashoutAnalysis",
     "WashoutInterval",
+    "WellIdentity",
     "analyze_washouts",
     "detect_washouts",
     "is_leaky",
+    "is_leaky_mnemonic",
     "load_las",
     "normalize_mnemonic",
     "physical_well_key",

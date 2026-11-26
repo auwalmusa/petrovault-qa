@@ -15,7 +15,12 @@ from typing import Final
 import numpy as np
 import numpy.typing as npt
 
-from backend.app.petrophysics.contracts import DELTA_LOG_R, DEPTH_COLUMN, WELL_ID_COLUMN
+from backend.app.petrophysics.contracts import (
+    DELTA_LOG_R,
+    DEPTH_COLUMN,
+    WELL_ID_COLUMN,
+    is_leaky,
+)
 from backend.app.petrophysics.errors import UnsupportedUnitError
 
 FloatArray = npt.NDArray[np.float64]
@@ -73,6 +78,24 @@ def normalize_mnemonic(raw: str) -> str:
 def resolve_mnemonic(raw: str) -> str | None:
     """Return the canonical mnemonic for ``raw`` or ``None`` when unmapped."""
     return _LOOKUP.get(normalize_mnemonic(raw))
+
+
+def is_leaky_mnemonic(raw: str) -> bool:
+    """SPEC 2.1a leakage regex over every spelling of a raw column / curve name.
+
+    The NFKC form of the *whole* raw name is screened **before** ``normalize_mnemonic``
+    strips the LAS unit suffix: ``GR：ｔｏｃ`` (full-width colon + full-width ``toc``)
+    NFKC-folds to ``GR:toc``, which normalizes to ``GR`` and would otherwise pass as an
+    allowlisted predictor. The same function screens LAS ingest and the assurance gate,
+    so both layers reject identical spellings.
+    """
+    nfkc = unicodedata.normalize("NFKC", raw)
+    normalized = normalize_mnemonic(raw)
+    canonical = _LOOKUP.get(normalized)
+    return (
+        is_leaky(raw) or is_leaky(nfkc) or is_leaky(nfkc.casefold())
+        or is_leaky(normalized) or (canonical is not None and is_leaky(canonical))
+    )
 
 
 def is_reserved_delta_log_r(normalized: str) -> bool:

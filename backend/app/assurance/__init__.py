@@ -26,6 +26,7 @@ from backend.app.assurance.errors import (
     CanonicalizationError,
     CheckpointError,
     DataGradeBlockedError,
+    FoldIsolationError,
     ForbiddenPredictorRequestError,
     HoldoutAliasError,
     InsufficientWellsError,
@@ -44,6 +45,7 @@ from backend.app.assurance.grading import (
     preflight_gate,
     run_red_team_gate,
 )
+from backend.app.assurance.identity import IdentityResolution, resolve_identities
 from backend.app.assurance.leakage import (
     classify_column,
     enforce_predictor_matrix,
@@ -100,8 +102,10 @@ __all__ = [
     "Ed25519CheckpointSigner",
     "Ed25519CheckpointVerifier",
     "FirewallViolation",
+    "FoldIsolationError",
     "ForbiddenPredictorRequestError",
     "HoldoutAliasError",
+    "IdentityResolution",
     "InMemoryAnchorStore",
     "InMemoryLedgerStore",
     "InsufficientWellsError",
@@ -138,6 +142,7 @@ __all__ = [
     "format_timestamp",
     "logo_folds",
     "preflight_gate",
+    "resolve_identities",
     "run_red_team_gate",
     "verify_chain",
 ]

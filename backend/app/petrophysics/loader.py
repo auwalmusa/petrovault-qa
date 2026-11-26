@@ -11,10 +11,14 @@ Pipeline (docs/SPEC.md Sections 2.1-2.5):
 3. Resolve every curve (SPEC 2.1). Duplicate canonical targets (including WELL_ID
    aliases) or duplicate normalized names raise ``AmbiguousMappingError`` *before* any
    curve is classified as projected, target, blocked (leakage regex or reserved name,
-   SPEC 2.1a) or dropped (unmapped).
+   SPEC 2.1a) or dropped (unmapped). Leakage screening NFKC-normalizes the whole raw
+   mnemonic *before* unit-suffix stripping (``is_leaky_mnemonic``), identically to the
+   assurance gate.
 4. Replace null sentinels (-999.25, header ``NULL``, caller ``null_value``) with NaN,
-   reject +/-inf, convert units, NaN-out physical-bound violations (SPEC 2.2/2.3).
-5. Drop null-depth rows, validate 0 < DEPTH_M < 15000 and strict monotonicity (SPEC 2.4).
+   reject +/-inf, then drop null-depth rows (SPEC 2.3) *before* any null or
+   out-of-bounds counting, so discarded rows never contribute to Grade D.
+5. Convert units, NaN-out physical-bound violations (SPEC 2.2/2.3), validate
+   0 < DEPTH_M < 15000 and strict monotonicity (SPEC 2.4).
 6. Detect caliper washouts (SPEC 2.5) on the unit-converted caliper *before* the CALI
    upper-bound mask, so caverns > 24 in still count as severe washouts, and assemble
    ``CurveValidationResult``.
@@ -22,6 +26,7 @@ Pipeline (docs/SPEC.md Sections 2.1-2.5):
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 from collections.abc import Sequence
@@ -46,7 +51,7 @@ from backend.app.petrophysics.contracts import (
     WELL_ID_COLUMN,
     CurveValidationResult,
     WashoutAnalysis,
-    is_leaky,
+    WellIdentity,
 )
 from backend.app.petrophysics.errors import (
     AmbiguousMappingError,
@@ -64,6 +69,7 @@ from backend.app.petrophysics.mnemonics import (
     OHMM_TO_LOG10,
     WELL_ID_HEADER_PRECEDENCE,
     UnitConversion,
+    is_leaky_mnemonic,
     is_reserved_delta_log_r,
     normalize_mnemonic,
     normalize_unit,
@@ -88,6 +94,13 @@ class LoadedWell:
 
     ``frame`` columns: ``WELL_ID``, ``DEPTH_M``, allowlisted predictors (SPEC 2.1a order)
     and optionally ``MEASURED_TOC``. Blocked and unmapped curves are never present.
+
+    ``identity`` preserves every normalized header identifier (UWI/API/WELLID/WELL_NAME/
+    WELL) next to ``physical_well_key`` so the assurance gate can detect aliasing across
+    files that anchor on different identifiers. ``source_curves`` lists every raw curve
+    mnemonic as uploaded (index included) so the gate can re-screen all of them, and
+    ``curve_version`` is the SHA-256 of the uploaded bytes (content-addressed upload
+    version) that keys curve provenance.
     """
 
     well_id: str
@@ -98,6 +111,15 @@ class LoadedWell:
     validation: CurveValidationResult
     washout: WashoutAnalysis
     error_codes: tuple[str, ...] = field(default_factory=tuple)
+    identity: WellIdentity | None = None
+    source_curves: tuple[str, ...] = ()
+    curve_version: str = ""
+
+    @property
+    def identity_tokens(self) -> frozenset[str]:
+        """Every normalized physical identifier of this well (never empty)."""
+        tokens = set(self.identity.tokens) if self.identity is not None else set()
+        return frozenset(tokens | {self.physical_well_key})
 
     @property
     def predictor_columns(self) -> list[str]:
@@ -145,7 +167,8 @@ def _decode(raw: bytes) -> str:
         return raw.decode("latin-1")
 
 
-def _read_las(source: Path | bytes) -> tuple[Any, list[str]]:
+def _read_las(source: Path | bytes) -> tuple[Any, list[str], str]:
+    """Return ``(las, warnings, curve_version)``; the version is the bytes' SHA-256."""
     try:
         raw = source.read_bytes() if isinstance(source, Path) else bytes(source)
     except OSError as exc:
@@ -155,7 +178,7 @@ def _read_las(source: Path | bytes) -> tuple[Any, list[str]]:
         las = lasio.read(prepared.text, null_policy="none", ignore_header_errors=False)
     except Exception as exc:  # lasio raises many unrelated types; sanitize them all
         raise LasParseError("LAS file could not be parsed") from exc
-    return las, list(prepared.warnings)
+    return las, list(prepared.warnings), hashlib.sha256(raw).hexdigest()
 
 
 def _las_version(las: Any) -> float:
@@ -194,6 +217,16 @@ def _missing_well_id() -> MissingWellIdError:
         "Well identifier is missing",
         [{"field": WELL_ID_COLUMN, "issue": "no UWI/API/WELLID/WELL_NAME/WELL value"}],
     )
+
+
+def _header_identifiers(las: Any) -> dict[str, str]:
+    """Every present header identifier, normalized with ``physical_well_key()``."""
+    found: dict[str, str] = {}
+    for mnemonic in WELL_ID_HEADER_PRECEDENCE:
+        item = _header_value(las.well, mnemonic)
+        if item is not None and (key := physical_well_key(str(item.value))):
+            found[mnemonic] = key
+    return found
 
 
 def _resolve_well_id(las: Any, override: str | None) -> tuple[str, str, list[str]]:
@@ -340,9 +373,7 @@ def _classify(curves: list[_Curve]) -> _Classification:
             result.forbidden.append(c.source_name)
             result.blocked.append(c.source_name)
             continue
-        if is_leaky(c.source_name) or is_leaky(c.normalized) or (
-            canonical is not None and is_leaky(canonical)
-        ):
+        if is_leaky_mnemonic(c.source_name):
             result.leaky.append(c.source_name)
             result.blocked.append(c.source_name)
             continue
@@ -419,7 +450,9 @@ def load_las(
     """
     if depth_unit.lower() not in ("m", "ft"):
         raise ValueError("depth_unit must be 'm' or 'ft'")
-    las, warnings = _read_las(Path(source) if isinstance(source, str) else source)
+    las, warnings, curve_version = _read_las(
+        Path(source) if isinstance(source, str) else source
+    )
     version = _las_version(las)
     if len(las.curves) < 2:
         raise LasParseError("LAS file must contain a depth index and at least one curve")
@@ -445,6 +478,10 @@ def load_las(
             [{"field": index.source_name, "issue": "is not a recognized depth mnemonic"}],
         )
     classification = _classify(curves[1:])
+    if is_leaky_mnemonic(index.source_name):
+        # e.g. ``DEPTH：ｔｏｃ`` resolves to DEPTH_M only after unit-suffix stripping.
+        classification.leaky.insert(0, index.source_name)
+        classification.blocked.insert(0, index.source_name)
     if DEPTH_COLUMN in classification.projected:
         other = classification.projected[DEPTH_COLUMN].source_name
         raise AmbiguousMappingError(
@@ -470,6 +507,18 @@ def load_las(
             "Non-finite values in curves",
             [{"field": n, "issue": "contains +/-inf values"} for n in non_finite],
         )
+
+    # SPEC 2.3: a null depth rejects the whole row. Drop those rows *before* null /
+    # out-of-bounds counting so discarded rows can never contribute to Grade D.
+    keep = ~np.isnan(raw_values[DEPTH_COLUMN])
+    if not keep.all():
+        warnings.append(f"{DEPTH_COLUMN}: {int((~keep).sum())} rows with null depth rejected")
+    if not keep.any():
+        raise DepthValidationError(
+            "No valid depth rows", [{"field": DEPTH_COLUMN, "issue": "all depth values are null"}]
+        )
+    raw_values = {name: values[keep] for name, values in raw_values.items()}
+    rejected_depth_rows = int((~keep).sum())
 
     provenance: dict[str, dict[str, str]] = {}
     converted: dict[str, FloatArray] = {}
@@ -515,17 +564,12 @@ def load_las(
         converted[canonical] = out
         provenance[canonical] = _provenance(curve, canonical, conversion)
 
-    # SPEC 2.3: null depth rejects the row; SPEC 2.2/2.4: bounds and monotonicity.
-    depth = converted[DEPTH_COLUMN]
-    keep = ~np.isnan(depth)
-    if not keep.all():
-        warnings.append(f"{DEPTH_COLUMN}: {int((~keep).sum())} rows with null depth rejected")
-    if not keep.any():
-        raise DepthValidationError(
-            "No valid depth rows", [{"field": DEPTH_COLUMN, "issue": "all depth values are null"}]
-        )
+    # DEPTH_M null count reports the rejected rows; every other curve counts kept rows.
+    null_counts[DEPTH_COLUMN] = rejected_depth_rows
+
+    # SPEC 2.2/2.4: depth bounds and monotonicity on the kept (non-null-depth) rows.
     lo_d, hi_d = DEPTH_BOUNDS_M
-    kept_depth = depth[keep]
+    kept_depth = converted[DEPTH_COLUMN]
     if ((kept_depth <= lo_d) | (kept_depth >= hi_d)).any():
         raise DepthValidationError(
             "Depth out of range",
@@ -533,12 +577,12 @@ def load_las(
         )
 
     columns: dict[str, Any] = {
-        WELL_ID_COLUMN: np.full(int(keep.sum()), resolved_id, dtype=object),
+        WELL_ID_COLUMN: np.full(kept_depth.size, resolved_id, dtype=object),
         DEPTH_COLUMN: kept_depth,
     }
     for canonical in _PROJECTED_ORDER:
         if canonical in converted:
-            columns[canonical] = converted[canonical][keep]
+            columns[canonical] = converted[canonical]
     frame = pd.DataFrame(columns)
     if not validate_monotone_depth(frame):  # unreachable: null depths were dropped above
         raise DepthValidationError(
@@ -547,7 +591,7 @@ def load_las(
 
     washout_frame = pd.DataFrame({DEPTH_COLUMN: kept_depth})
     if washout_caliper is not None:
-        washout_frame["CALI"] = washout_caliper[keep]
+        washout_frame["CALI"] = washout_caliper
     washout = analyze_washouts(washout_frame, well_id=resolved_id, bit_size_in=bit_size)
     if not washout.caliper_available:
         warnings.append("CALI not available; washout detection skipped")
@@ -591,4 +635,7 @@ def load_las(
         validation=validation,
         washout=washout,
         error_codes=tuple(codes),
+        identity=WellIdentity.build(key, _header_identifiers(las)),
+        source_curves=tuple(c.source_name for c in curves),
+        curve_version=curve_version,
     )

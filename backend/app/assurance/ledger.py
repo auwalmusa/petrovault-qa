@@ -11,7 +11,10 @@ Implements docs/SPEC.md Sections 1.1.4-1.1.6 and 3.4.5:
 * Ed25519 checkpoint anchors over the RFC 8785 JSON of
   ``{ledger_id, tenant_id, sequence, record_hash}``, self-verified before being written
   to a WORM :class:`AnchorStore` and mirrored as ``ledger_checkpoints`` rows; the WORM
-  listing (not the mirror) is authoritative for the latest anchor;
+  listing (not the mirror) is authoritative for the latest anchor; checkpoint creation is
+  serialized per tenant partition (the SQL store takes the equivalent
+  ``pg_advisory_xact_lock`` on the partition), so concurrent checkpoint calls can never
+  write diverging WORM versions for one sequence;
 * :func:`verify_chain`, which recomputes every hash and reports payload / record-hash
   tampering, tenant relabelling, broken ``prev_hash`` links, sequence gaps or
   reordering, missing requested records, cross-partition splices, checkpoint signature
@@ -783,6 +786,16 @@ class AuditLedger:
         self._store = store
         self._anchors = anchors
         self._clock = clock
+        self._checkpoint_guard = threading.Lock()
+        self._checkpoint_locks: dict[str, threading.Lock] = {}
+
+    def _checkpoint_lock(self, tenant_id: str) -> threading.Lock:
+        """Per-partition lock serializing verify -> sign -> WORM put -> mirror -> audit."""
+        with self._checkpoint_guard:
+            lock = self._checkpoint_locks.get(tenant_id)
+            if lock is None:
+                lock = self._checkpoint_locks[tenant_id] = threading.Lock()
+            return lock
 
     def append(
         self,
@@ -968,6 +981,13 @@ class AuditLedger:
     ) -> LedgerCheckpoint:
         """Anchor the current head: verify, sign, self-check, write WORM, mirror, audit.
 
+        Serialized per tenant partition: concurrent calls for one partition run one at a
+        time, each re-reading the head and WORM state under the lock, so two callers can
+        never both anchor the same sequence (which would write two WORM versions of one
+        key and leave the mirror pointing at the older one - ``checkpoint_mismatch``).
+        A caller queued behind another checkpoint anchors the new head (which includes
+        the first caller's ``ledger.checkpoint`` record).
+
         Idempotent and crash-safe:
 
         * a retry whose ``event_id`` already produced a ``ledger.checkpoint`` record
@@ -983,6 +1003,20 @@ class AuditLedger:
                 under ``verifier`` and ``signer.key_id`` (checked before any WORM write).
             LedgerError: ``event_id`` was already used by a different action.
         """
+        with self._checkpoint_lock(tenant_id):
+            return self._checkpoint_locked(
+                tenant_id, signer, verifier, actor_id=actor_id, event_id=event_id
+            )
+
+    def _checkpoint_locked(
+        self,
+        tenant_id: str,
+        signer: CheckpointSigner,
+        verifier: CheckpointVerifier,
+        *,
+        actor_id: str,
+        event_id: uuid.UUID,
+    ) -> LedgerCheckpoint:
         done = self._store.find_event(tenant_id, event_id)
         if done is not None:
             return self._completed_checkpoint(tenant_id, done)

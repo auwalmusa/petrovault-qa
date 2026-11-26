@@ -10,8 +10,16 @@ Two sources of columns are screened:
   (``WELL_ID``/``DEPTH_M`` and their aliases, ``DELTA_LOG_R``), non-allowlisted names and
   duplicates are ``FORBIDDEN_PREDICTOR``.
 * **Uploaded curves**: every column the loader blocked (``validation.blocked_columns``)
-  is re-classified and reported, so a leaky curve anywhere in the frozen inputs fails
-  the gate even though it never reached the projected frame.
+  is re-classified and reported, **and every raw uploaded curve mnemonic**
+  (``LoadedWell.source_curves``) is independently re-screened with the same NFKC-first
+  ``is_leaky_mnemonic`` the loader uses - the gate never trusts the loader's verdict
+  alone, so e.g. ``GR：ｔｏｃ`` is blocked identically at ingest and at preflight. Only
+  names resolving to the ``MEASURED_TOC`` target are exempt.
+
+Curve provenance is keyed ``{well_id}@{curve_version}/{canonical}`` (upload version =
+SHA-256 of the uploaded bytes) and emitted in sorted key order, so two uploads of one well
+with different raw mnemonics (``RES_DEEP`` vs ``ILD``) never overwrite each other and the
+mapping is independent of input order.
 
 ``MEASURED_TOC`` is the fixed target: it is reported as ``target_column`` and can never
 appear in ``predictor_columns_used`` (it is leaky by construction).
@@ -19,7 +27,6 @@ appear in ``predictor_columns_used`` (it is leaky by construction).
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Iterable, Sequence
 from typing import cast
 
@@ -40,10 +47,10 @@ from backend.app.petrophysics.contracts import (
     PREDICTOR_ORDER,
     TARGET_COLUMN,
     WELL_ID_COLUMN,
-    is_leaky,
 )
 from backend.app.petrophysics.loader import LoadedWell
 from backend.app.petrophysics.mnemonics import (
+    is_leaky_mnemonic,
     is_reserved_delta_log_r,
     normalize_mnemonic,
     resolve_mnemonic,
@@ -57,18 +64,8 @@ def _name_variants(name: str) -> tuple[str, str, str | None]:
 
 
 def _is_leaky_name(name: str) -> bool:
-    """Leakage regex over every spelling of ``name``.
-
-    The NFKC form of the *whole* raw name is screened before ``normalize_mnemonic``
-    strips the LAS unit suffix: ``GR.`` + full-width ``toc`` (U+FF54 U+FF4F U+FF43)
-    normalizes to ``GR`` and would otherwise pass as an allowlisted predictor.
-    """
-    raw, normalized, canonical = _name_variants(name)
-    nfkc = unicodedata.normalize("NFKC", raw)
-    return (
-        is_leaky(raw) or is_leaky(nfkc) or is_leaky(nfkc.casefold())
-        or is_leaky(normalized) or (canonical is not None and is_leaky(canonical))
-    )
+    """Leakage regex over every spelling of ``name`` (shared with the LAS loader)."""
+    return is_leaky_mnemonic(name)
 
 
 def classify_column(name: str) -> tuple[str | None, str | None, str]:
@@ -93,6 +90,24 @@ def classify_column(name: str) -> tuple[str | None, str | None, str]:
 
 def _uploaded_code(name: str) -> str:
     return "LEAKAGE_DETECTED" if _is_leaky_name(name) else "FORBIDDEN_PREDICTOR"
+
+
+def _raw_curve_violation(name: str) -> str | None:
+    """Independent screen of one raw uploaded mnemonic (target exempt)."""
+    canonical = resolve_mnemonic(name)
+    if canonical == TARGET_COLUMN:
+        return None
+    if _is_leaky_name(name):
+        return "LEAKAGE_DETECTED"
+    if canonical == WELL_ID_COLUMN or is_reserved_delta_log_r(normalize_mnemonic(name)):
+        return "FORBIDDEN_PREDICTOR"
+    return None
+
+
+def provenance_key(well: LoadedWell, canonical: str) -> str:
+    """Per-well, per-upload-version provenance key."""
+    version = well.curve_version or "unversioned"
+    return f"{well.well_id}@{version}/{canonical}"
 
 
 def _default_predictors(wells: Sequence[LoadedWell]) -> list[str]:
@@ -133,12 +148,23 @@ def evaluate_leakage_firewall(
         if column not in blocked:
             blocked.append(column)
 
-    # Uploaded curves rejected by the loader (leakage regex / reserved names).
+    # Uploaded curves rejected by the loader (leakage regex / reserved names), then an
+    # independent re-screen of every raw uploaded mnemonic the loader may have accepted.
     for well in wells:
+        reported = set(well.validation.blocked_columns)
         for column in well.validation.blocked_columns:
             code = _uploaded_code(column)
             issue = _LEAKY_ISSUE if code == "LEAKAGE_DETECTED" else "reserved column uploaded"
             block(column, code, "uploaded_curve", issue, well.well_id)
+        for column in well.source_curves:
+            if column in reported:
+                continue
+            raw_code = _raw_curve_violation(column)
+            if raw_code is not None:
+                reported.add(column)
+                issue = (_LEAKY_ISSUE if raw_code == "LEAKAGE_DETECTED"
+                         else "reserved column uploaded")
+                block(column, raw_code, "uploaded_curve", issue, well.well_id)
 
     requested = list(predictor_columns) if predictor_columns is not None else None
     accepted: set[str] = set()
@@ -165,17 +191,18 @@ def evaluate_leakage_firewall(
             issue="no allowlisted predictor is available in every development well",
         ))
 
-    provenance: dict[str, CurveProvenance] = {}
+    entries: dict[str, CurveProvenance] = {}
     for well in wells:
         for canonical in (*used, TARGET_COLUMN):
             entry = well.validation.curve_provenance.get(canonical)
             if entry is not None:
-                provenance[f"{well.well_id}/{canonical}"] = CurveProvenance(
+                entries[provenance_key(well, canonical)] = CurveProvenance(
                     source_name=entry["source_name"],
                     canonical_name=entry.get("canonical_name", canonical),
                     source_unit=entry.get("source_unit"),
                     conversion=entry.get("conversion"),
                 )
+    provenance = {key: entries[key] for key in sorted(entries)}
 
     return LeakageFirewallCheck(
         passed=not blocked and not violations,

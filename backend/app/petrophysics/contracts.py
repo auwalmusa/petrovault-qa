@@ -75,6 +75,29 @@ class CurveIngestPayload(BaseModel):
         return v
 
 
+class WellIdentity(BaseModel):
+    """Every normalized physical identifier a LAS header carries (SPEC 5.1.2 step 1).
+
+    ``physical_well_key`` is the single precedence-selected key (UWI > API > WELLID >
+    WELL_NAME > WELL); ``header_identifiers`` keeps *each* present header identifier
+    normalized with ``physical_well_key()`` so a file carrying only ``WELL`` still aliases
+    a file whose UWI-anchored key differs but whose ``WELL`` name matches. ``tokens`` is
+    the sorted, de-duplicated set of all of them (always including the physical key).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    physical_well_key: str
+    header_identifiers: dict[str, str] = Field(default_factory=dict)
+    tokens: tuple[str, ...] = ()
+
+    @classmethod
+    def build(cls, physical_key: str, header_identifiers: dict[str, str]) -> WellIdentity:
+        present = {k: v for k, v in header_identifiers.items() if v}
+        tokens = tuple(sorted({physical_key, *present.values()} - {""}))
+        return cls(physical_well_key=physical_key, header_identifiers=present, tokens=tokens)
+
+
 class WashoutInterval(BaseModel):
     """One caliper washout interval (SPEC 2.5 dataclass + SPEC 4.1 JSON schema)."""
 

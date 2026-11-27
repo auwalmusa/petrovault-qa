@@ -75,3 +75,15 @@ class DependencyVersionError(MLError):
 
     code = "INTERNAL_ERROR"
     http_status = 500
+
+
+class ExplainabilityError(MLError):
+    """SPEC 5.5: TreeSHAP could not be computed on the fitted pipeline (unsupported or
+    unfitted model, reserved/leaky SHAP input feature, non-finite attribution)."""
+
+    code = "INTERNAL_ERROR"
+    http_status = 500
+
+
+class ShapAdditivityError(ExplainabilityError):
+    """SPEC 5.5: ``sum(SHAP) + base_value`` does not reproduce the model prediction."""

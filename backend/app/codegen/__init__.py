@@ -1,0 +1,83 @@
+"""Signed prediction-parity export bundle and gate (docs/SPEC.md Section 5.7)."""
+
+from backend.app.codegen.codegen import (
+    TEMPLATE_BYTES,
+    TEMPLATE_SHA256,
+    ExportedBundle,
+    export_parity_bundle,
+    export_run_bundle,
+    require_bound_parity,
+    synthetic_rows,
+)
+from backend.app.codegen.contracts import (
+    BUNDLE_FILES,
+    HASHED_FILES,
+    BundleManifest,
+    BundleSource,
+    ParityChecks,
+    ParityGateResult,
+    ParityOutput,
+    ParityRow,
+    PredictorConfig,
+    Tolerance,
+)
+from backend.app.codegen.errors import (
+    BundleIntegrityError,
+    CodegenError,
+    ExportConfigError,
+    ParityGateError,
+    RequirementsLockError,
+)
+from backend.app.codegen.parity import (
+    VerifiedBundle,
+    compare_outputs,
+    execute_bundle,
+    isolated_env,
+    load_verified_bundle,
+    require_parity,
+    run_parity_gate,
+    values_match,
+    verify_bundle,
+)
+from backend.app.codegen.requirements import (
+    LOCK_ROOTS,
+    build_requirements_lock,
+    runtime_closure,
+)
+
+__all__ = [
+    "BUNDLE_FILES",
+    "HASHED_FILES",
+    "LOCK_ROOTS",
+    "TEMPLATE_BYTES",
+    "TEMPLATE_SHA256",
+    "BundleIntegrityError",
+    "BundleManifest",
+    "BundleSource",
+    "CodegenError",
+    "ExportConfigError",
+    "ExportedBundle",
+    "ParityChecks",
+    "ParityGateError",
+    "ParityGateResult",
+    "ParityOutput",
+    "ParityRow",
+    "PredictorConfig",
+    "RequirementsLockError",
+    "Tolerance",
+    "VerifiedBundle",
+    "build_requirements_lock",
+    "compare_outputs",
+    "execute_bundle",
+    "export_parity_bundle",
+    "export_run_bundle",
+    "isolated_env",
+    "load_verified_bundle",
+    "require_bound_parity",
+    "require_parity",
+    "run_parity_gate",
+    "runtime_closure",
+    "synthetic_rows",
+    "values_match",
+    "verify_bundle",
+]

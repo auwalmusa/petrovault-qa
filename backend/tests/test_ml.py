@@ -49,6 +49,7 @@ from backend.app.ml import (
     APPROVED_MAPIE_VERSION,
     COVERAGE_NOTE,
     MAPIE_VERSION,
+    MAX_N_ESTIMATORS,
     MAX_SAFE_INTEGER,
     MODEL_TYPES,
     AllNanFeatureError,
@@ -1217,7 +1218,7 @@ def test_hyperparameter_types_and_ranges_are_strict(
 
 def test_accepted_hyperparameters_are_canonicalizable_and_buildable() -> None:
     accepted: list[tuple[ModelType, dict[str, int | float | None]]] = [
-        ("RandomForest", {"n_estimators": MAX_SAFE_INTEGER, "max_depth": None,
+        ("RandomForest", {"n_estimators": MAX_N_ESTIMATORS, "max_depth": None,
                           "max_features": 0.5, "min_samples_leaf": 1}),
         ("RandomForest", {"max_features": 3, "max_depth": 4}),
         ("GradientBoosting", {"learning_rate": 1, "subsample": 1.0}),

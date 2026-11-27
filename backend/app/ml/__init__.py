@@ -65,6 +65,7 @@ from backend.app.ml.explain import (
 )
 from backend.app.ml.models import (
     DEFAULT_HYPERPARAMETERS,
+    MAX_N_ESTIMATORS,
     MAX_SAFE_INTEGER,
     PredictorFirewall,
     build_estimator,
@@ -98,6 +99,7 @@ __all__ = [
     "COVERAGE_NOTE",
     "DEFAULT_HYPERPARAMETERS",
     "MAPIE_VERSION",
+    "MAX_N_ESTIMATORS",
     "MAX_SAFE_INTEGER",
     "MIN_CALIBRATION_ROWS",
     "MODEL_TYPES",

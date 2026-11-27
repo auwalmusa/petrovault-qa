@@ -95,23 +95,37 @@ class _Rule:
     extra: frozenset[int] = frozenset()  # additional allowed integer sentinels
 
 
+# Sane operational ceilings (Medium #3): an accepted request must not be able to pin a
+# worker for hours or exhaust memory (2**53 trees, or trees of depth 2**53).
+MAX_N_ESTIMATORS: Final = 2000
+MAX_TREE_DEPTH: Final = 32
+MAX_NUM_LEAVES: Final = 4096
+MAX_MIN_SAMPLES: Final = 100_000
+
 _RULES: Final[dict[str, _Rule]] = {
-    "n_estimators": _Rule("int", 1),
-    "max_depth": _Rule("int", 1, nullable=True),
-    "min_samples_split": _Rule("int", 2),
-    "min_samples_leaf": _Rule("int", 1),
+    "n_estimators": _Rule("int", 1, MAX_N_ESTIMATORS),
+    "max_depth": _Rule("int", 1, MAX_TREE_DEPTH, nullable=True),
+    "min_samples_split": _Rule("int", 2, MAX_MIN_SAMPLES),
+    "min_samples_leaf": _Rule("int", 1, MAX_MIN_SAMPLES),
     "max_features": _Rule("int_or_fraction", 0.0, nullable=True),
     "learning_rate": _Rule("float", 0.0, low_open=True),
     "subsample": _Rule("float", 0.0, 1.0, low_open=True),
-    "num_leaves": _Rule("int", 2),
-    "min_child_samples": _Rule("int", 0),
+    "num_leaves": _Rule("int", 2, MAX_NUM_LEAVES),
+    "min_child_samples": _Rule("int", 0, MAX_MIN_SAMPLES),
     "colsample_bytree": _Rule("float", 0.0, 1.0, low_open=True),
     "min_child_weight": _Rule("float", 0.0),
 }
 # LightGBM spells "no depth limit" as -1, not None.
 _FAMILY_RULES: Final[dict[ModelType, dict[str, _Rule]]] = {
-    "LightGBM": {"max_depth": _Rule("int", 1, extra=frozenset({-1}))},
+    "LightGBM": {"max_depth": _Rule("int", 1, MAX_TREE_DEPTH, extra=frozenset({-1}))},
 }
+
+
+_KNOWN_PARAMETER_NAMES: Final = frozenset(
+    {"random_state", "n_jobs", "deterministic", "verbosity", "verbose"}
+    | set(_RULES)
+    | {k for defaults in DEFAULT_HYPERPARAMETERS.values() for k in defaults}
+)
 
 
 def _rule(model_type: ModelType, key: str) -> _Rule:
@@ -167,10 +181,15 @@ def resolve_hyperparameters(
     given = dict(overrides or {})
     unknown = sorted(set(given) - ALLOWED_HYPERPARAMETERS[model_type])
     if unknown:
+        # Only names from the platform's own catalog are echoed; an arbitrary caller key
+        # is reported as ``<unknown>`` (never reflected verbatim into an envelope).
+        fields = list(dict.fromkeys(
+            f"hyperparameters.{k}" if k in _KNOWN_PARAMETER_NAMES
+            else "hyperparameters.<unknown>"
+            for k in unknown))
         raise MLConfigError(
             "Hyperparameter is not tunable for this model",
-            [{"field": f"hyperparameters.{k}", "issue": f"not tunable for {model_type}"}
-             for k in unknown],
+            [{"field": name, "issue": f"not tunable for {model_type}"} for name in fields],
         )
     for key in sorted(given):
         problem = _hyperparameter_issue(_rule(model_type, key), given[key])

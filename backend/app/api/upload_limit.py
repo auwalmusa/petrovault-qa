@@ -13,6 +13,8 @@ inside the handler is too late. This pure ASGI middleware runs first:
 
 The limit is ``max_upload_bytes`` plus a fixed allowance for multipart framing and form
 fields; the handler still enforces the exact per-file limit while streaming the part.
+The route is matched on the path relative to the ASGI ``root_path`` (with or without a
+trailing slash), so a mount / ``--root-path`` prefix cannot bypass the guard.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from typing import Any, Final
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from backend.app.api.errors import envelope
+from backend.app.api.errors import envelope, route_path
 
 MULTIPART_OVERHEAD: Final = 64 * 1024
 UPLOAD_ROUTE: Final = re.compile(r"^/api/v1/wells/[^/]+/curves/ingest/?$")
@@ -41,7 +43,8 @@ class UploadSizeLimitMiddleware:
 
     def _guarded(self, scope: Scope) -> bool:
         return (scope["type"] == "http" and scope.get("method") == "POST"
-                and bool(UPLOAD_ROUTE.fullmatch(str(scope.get("path", "")))))
+                # root_path-relative, so a mount prefix cannot skip the limit
+                and bool(UPLOAD_ROUTE.fullmatch(route_path(scope))))
 
     async def _reject(self, scope: Scope, receive: Receive, send: Send) -> None:
         response = envelope(Request(scope), 413, "PAYLOAD_TOO_LARGE",

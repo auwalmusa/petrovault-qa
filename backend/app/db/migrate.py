@@ -141,6 +141,8 @@ def grant_statements() -> list[str]:
             f"REVOKE ALL ON FUNCTION {qualified} FROM petrovault_api",
             f"GRANT EXECUTE ON FUNCTION {qualified} TO {WORKER_ROLE}",
         ]
+    # /readyz runs under the API identity: schema-head check needs this one read.
+    statements.append(f"GRANT SELECT ON {SCHEMA}.alembic_version TO petrovault_api")
     statements.append("GRANT CONNECT ON DATABASE petrovault TO petrovault_readiness")
     return statements
 

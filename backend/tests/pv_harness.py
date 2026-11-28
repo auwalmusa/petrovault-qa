@@ -83,7 +83,8 @@ def make_stack(
                                   else RecordingDispatcher())
     runtime = Runtime.build(settings, store=store, keyring=Keyring.generate(),
                             dispatcher=dispatcher, engine=engine)
-    client = TestClient(create_app(runtime, authenticator), raise_server_exceptions=False)
+    client = TestClient(create_app(runtime, authenticator, allow_development_auth=True),
+                        raise_server_exceptions=False)
     return Stack(runtime=runtime, client=client, store=store, celery=celery)
 
 

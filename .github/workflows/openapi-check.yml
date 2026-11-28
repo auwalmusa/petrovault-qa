@@ -1,0 +1,34 @@
+# SPEC 6.4.1 / 6.4.2: blocking OpenAPI contract drift gate.
+# Fails the build when the FastAPI-generated schema differs from the committed
+# docs/openapi.json (regenerate with `python -m backend.app.tools.dump_openapi`).
+name: OpenAPI contract
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  openapi-drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install --require-hashes -r backend/requirements.lock
+
+      - name: OpenAPI contract drift gate
+        run: |
+          python -m backend.app.tools.dump_openapi --out "$RUNNER_TEMP/openapi.generated.json"
+          python -m backend.app.tools.compare_openapi docs/openapi.json "$RUNNER_TEMP/openapi.generated.json"

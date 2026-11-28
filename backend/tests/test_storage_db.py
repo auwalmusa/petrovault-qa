@@ -520,7 +520,7 @@ def test_settings_from_env_reads_secret_files(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         Settings.from_env({"PV_PROCESS_ROLE": "janitor"})
     defaults = Settings.from_env({})
-    assert defaults.auth_mode == "disabled" and defaults.redis_url == "memory://"
+    assert defaults.auth_mode == "jwt" and defaults.redis_url == "memory://"
     assert defaults.celery_result_backend == "cache+memory://"
     with pytest.raises(ValueError):
         Settings.from_env({"PV_AUTH_MODE": "anonymous"})

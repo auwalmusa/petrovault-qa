@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
 
-AuthMode = Literal["development", "disabled"]
+AuthMode = Literal["jwt", "development", "disabled"]
+AUTH_MODES: Final[tuple[AuthMode, ...]] = ("jwt", "development", "disabled")
 ProcessRole = Literal["api", "worker"]
 StorageRole = Literal["api", "worker", "verifier"]
 STORAGE_ROLES: Final[tuple[StorageRole, ...]] = ("api", "worker", "verifier")
@@ -22,6 +23,26 @@ STORAGE_ROLES: Final[tuple[StorageRole, ...]] = ("api", "worker", "verifier")
 DEFAULT_MAX_UPLOAD_BYTES: Final = 100 * 1024 * 1024  # SPEC 3.4.3: 100 MB
 DEFAULT_LEASE_SECONDS: Final = 300  # SPEC 3.5: 5 minutes
 DEFAULT_MAX_ATTEMPTS: Final = 3  # SPEC 3.5: max_retries = 3
+DEFAULT_AUDIENCE: Final = "petrovault-api"  # SPEC 3.2.1
+DEFAULT_TOKEN_TYPE: Final = "at+jwt"
+DEFAULT_MAX_TOKEN_LIFETIME_S: Final = 3600
+DEFAULT_CLOCK_SKEW_LEEWAY_S: Final = 60
+# SPEC 3.2.1 hard ceilings: configuration may tighten these, never widen them.
+MAX_CLOCK_SKEW_LEEWAY_S: Final = 60
+MAX_TOKEN_LIFETIME_S: Final = 3600
+# Least-privilege default for the development principal (local/test harnesses only).
+DEFAULT_DEV_ROLES: Final[tuple[str, ...]] = ("viewer",)
+DEFAULT_DEV_PERMISSIONS: Final[tuple[str, ...]] = ()
+
+
+def validate_jwt_bounds(audience: str, leeway_s: int, lifetime_s: int) -> None:
+    """Reject a SPEC 3.2.1 policy that widens the pinned audience, skew or lifetime."""
+    if audience != DEFAULT_AUDIENCE:
+        raise ValueError(f"OAUTH_AUDIENCE is pinned to {DEFAULT_AUDIENCE!r}")
+    if not 0 <= leeway_s <= MAX_CLOCK_SKEW_LEEWAY_S:
+        raise ValueError(f"OAUTH_CLOCK_SKEW_LEEWAY_S must be 0..{MAX_CLOCK_SKEW_LEEWAY_S}")
+    if not 0 < lifetime_s <= MAX_TOKEN_LIFETIME_S:
+        raise ValueError(f"OAUTH_MAX_TOKEN_LIFETIME_S must be 1..{MAX_TOKEN_LIFETIME_S}")
 
 
 def _read(env: Mapping[str, str], name: str, default: str | None = None) -> str | None:
@@ -76,9 +97,17 @@ def _storage_credentials(source: Mapping[str, str]) -> dict[str, StorageCredenti
 class Settings:
     """Immutable process configuration.
 
-    ``auth_mode`` is the T-13 placeholder for the T-14 OAuth2/JWT authenticator:
-    ``development`` resolves every request to the configured development principal
-    (local/tests only); ``disabled`` fails closed (every data endpoint returns 401).
+    ``auth_mode`` selects the request authenticator (SPEC 3.2):
+
+    * ``jwt`` (default) - offline OAuth2 access-token verification
+      (:mod:`backend.app.core.security`): RS256 only, keys from the read-only trusted
+      JWKS/PEM file at ``oauth_trusted_keys_path``. A missing issuer or key file fails
+      closed (every data request is 401 and ``/readyz`` reports ``jwks`` unavailable).
+    * ``development`` - every request acts as the configured development principal
+      (default role ``viewer``). Local/test harnesses only: the production
+      ``create_app()`` refuses it unless the harness passes
+      ``allow_development_auth=True``; the environment variable alone is not enough.
+    * ``disabled`` - fails closed (every data endpoint returns 401).
     """
 
     database_url: str = "sqlite://"
@@ -93,10 +122,18 @@ class Settings:
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
     lease_seconds: int = DEFAULT_LEASE_SECONDS
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
-    auth_mode: AuthMode = "disabled"
+    auth_mode: AuthMode = "jwt"
+    oauth_issuer: str | None = None
+    oauth_audience: str = DEFAULT_AUDIENCE
+    oauth_trusted_keys_path: Path | None = None
+    oauth_trusted_key_id: str | None = None
+    oauth_required_token_type: str = DEFAULT_TOKEN_TYPE
+    oauth_max_token_lifetime_s: int = DEFAULT_MAX_TOKEN_LIFETIME_S
+    oauth_clock_skew_leeway_s: int = DEFAULT_CLOCK_SKEW_LEEWAY_S
+    log_level: str = "INFO"
     dev_actor_id: str = "dev-local-principal"
-    dev_roles: tuple[str, ...] = ("admin",)
-    dev_permissions: tuple[str, ...] = ("export:script",)
+    dev_roles: tuple[str, ...] = DEFAULT_DEV_ROLES
+    dev_permissions: tuple[str, ...] = DEFAULT_DEV_PERMISSIONS
     wheelhouse_path: Path | None = None
     worker_id: str = field(default_factory=lambda: f"worker-{os.getpid()}")
     process_role: ProcessRole = "api"
@@ -110,10 +147,17 @@ class Settings:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         source = os.environ if env is None else env
-        mode = (source.get("PV_AUTH_MODE") or "disabled").strip().lower()
-        if mode not in ("development", "disabled"):
-            raise ValueError("PV_AUTH_MODE must be 'development' or 'disabled'")
-        auth_mode: AuthMode = "development" if mode == "development" else "disabled"
+        mode = (source.get("PV_AUTH_MODE") or "jwt").strip().lower()
+        auth_mode = next((m for m in AUTH_MODES if m == mode), None)
+        if auth_mode is None:
+            raise ValueError("PV_AUTH_MODE must be 'jwt', 'development' or 'disabled'")
+        leeway = int(source.get("OAUTH_CLOCK_SKEW_LEEWAY_S",
+                                str(DEFAULT_CLOCK_SKEW_LEEWAY_S)))
+        lifetime = int(source.get("OAUTH_MAX_TOKEN_LIFETIME_S",
+                                  str(DEFAULT_MAX_TOKEN_LIFETIME_S)))
+        audience = (source.get("OAUTH_AUDIENCE") or DEFAULT_AUDIENCE).strip()
+        validate_jwt_bounds(audience, leeway, lifetime)
+        keys_path = source.get("OAUTH_TRUSTED_JWKS_PATH")
         role = (source.get("PV_PROCESS_ROLE") or "api").strip().lower()
         if role not in ("api", "worker"):
             raise ValueError("PV_PROCESS_ROLE must be 'api' or 'worker'")
@@ -137,9 +181,16 @@ class Settings:
             lease_seconds=int(source.get("PV_LEASE_SECONDS", str(DEFAULT_LEASE_SECONDS))),
             max_attempts=int(source.get("PV_MAX_ATTEMPTS", str(DEFAULT_MAX_ATTEMPTS))),
             auth_mode=auth_mode,
+            oauth_issuer=source.get("OAUTH_ISSUER") or None,
+            oauth_audience=audience,
+            oauth_trusted_keys_path=Path(keys_path) if keys_path else None,
+            oauth_trusted_key_id=source.get("OAUTH_TRUSTED_KEY_ID") or None,
+            oauth_max_token_lifetime_s=lifetime,
+            oauth_clock_skew_leeway_s=leeway,
+            log_level=(source.get("PV_LOG_LEVEL") or "INFO").strip().upper(),
             dev_actor_id=source.get("PV_DEV_ACTOR_ID", "dev-local-principal"),
-            dev_roles=_csv(source.get("PV_DEV_ROLES"), ("admin",)),
-            dev_permissions=_csv(source.get("PV_DEV_PERMISSIONS"), ("export:script",)),
+            dev_roles=_csv(source.get("PV_DEV_ROLES"), DEFAULT_DEV_ROLES),
+            dev_permissions=_csv(source.get("PV_DEV_PERMISSIONS"), DEFAULT_DEV_PERMISSIONS),
             wheelhouse_path=Path(wheelhouse) if wheelhouse else None,
             worker_id=source.get("PV_WORKER_ID", f"worker-{os.getpid()}"),
             process_role=process_role,

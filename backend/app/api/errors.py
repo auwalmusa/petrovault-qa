@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any, Final
@@ -30,7 +30,10 @@ from backend.app.services.errors import ServiceError
 logger = logging.getLogger(__name__)
 
 API_PREFIX: Final = "/api/v1"
-PUBLIC_PATHS: Final = frozenset({f"{API_PREFIX}/healthz", f"{API_PREFIX}/readyz"})
+# Probes are served at the root (Docker/Compose/Kubernetes, SPEC 6) and under /api/v1.
+ROOT_PROBE_PATHS: Final = frozenset({"/healthz", "/readyz"})
+PUBLIC_PATHS: Final = frozenset({f"{API_PREFIX}/healthz", f"{API_PREFIX}/readyz",
+                                 *ROOT_PROBE_PATHS})
 NO_STORE: Final = "private, no-store"
 REQUEST_ID_HEADER: Final = "X-Request-ID"
 
@@ -93,13 +96,35 @@ def request_id(request: Request) -> str:
     return value
 
 
+def route_path(scope: Mapping[str, Any]) -> str:
+    """The application-relative request path: ``scope["path"]`` minus ``root_path``.
+
+    Mirrors Starlette's routing so that an ASGI mount / ``--root-path`` prefix can never
+    make a path look "outside" ``/api/v1`` to the pre-routing guards while the router
+    still dispatches it to a data route.
+    """
+    path = str(scope.get("path", ""))
+    root = str(scope.get("root_path", "") or "")
+    if root and path.startswith(root) and (len(path) == len(root)
+                                           or path[len(root)] == "/"):
+        path = path[len(root):]
+    return path or "/"
+
+
+def normalized_path(scope: Mapping[str, Any]) -> str:
+    """:func:`route_path` without trailing slashes (``/api/v1/wells/`` -> ``/api/v1/wells``),
+    so RBAC sees the template the router would redirect to."""
+    path = route_path(scope)
+    return path.rstrip("/") or "/"
+
+
 def _timestamp() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _headers(request: Request, extra: dict[str, str] | None = None) -> dict[str, str]:
     headers = {REQUEST_ID_HEADER: request_id(request), **(extra or {})}
-    if request.url.path not in PUBLIC_PATHS:
+    if normalized_path(request.scope) not in PUBLIC_PATHS:
         headers["Cache-Control"] = NO_STORE
     return headers
 

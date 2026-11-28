@@ -22,9 +22,21 @@ type WithSessionHeaders<Operation> =
       : Operation
     : Operation;
 
+type IngestPath = "/api/v1/wells/{well_id}/curves/ingest";
+type IngestBody = components["schemas"]["Body_ingest_curves_api_v1_wells__well_id__curves_ingest_post"];
+
+// The schema describes the binary part as a string. The browser sends it as a File.
+type BrowserIngest<Operation> = Omit<Operation, "requestBody"> & {
+  requestBody: { content: { "multipart/form-data": Omit<IngestBody, "file"> & { file: File } } };
+};
+
 type SessionPaths = {
   [Path in keyof paths]: {
-    [Method in keyof paths[Path]]: WithSessionHeaders<paths[Path][Method]>;
+    [Method in keyof paths[Path]]: Path extends IngestPath
+      ? Method extends "post"
+        ? BrowserIngest<WithSessionHeaders<paths[Path][Method]>>
+        : WithSessionHeaders<paths[Path][Method]>
+      : WithSessionHeaders<paths[Path][Method]>;
   };
 };
 

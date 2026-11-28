@@ -6,6 +6,7 @@ import { SessionContext } from "./context";
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [partitionId, setPartitionId] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
   const [{ api, setCredentials }] = useState(() => {
     let credentials: ApiSession | null = null;
     return {
@@ -26,16 +27,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     setCredentials(session);
     setPartitionId(session.partitionId);
+    setRevision((previous) => previous + 1);
     return null;
   }
 
   function endSession() {
     setCredentials(null);
     setPartitionId(null);
+    setRevision((previous) => previous + 1);
   }
 
   return (
-    <SessionContext.Provider value={{ partitionId, api, startSession, endSession }}>
+    <SessionContext.Provider value={{ partitionId, revision, api, startSession, endSession }}>
       {children}
     </SessionContext.Provider>
   );

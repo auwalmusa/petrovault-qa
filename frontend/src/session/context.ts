@@ -3,6 +3,7 @@ import type { ApiSession, createApiClient } from "../api/client";
 
 interface SessionContextValue {
   readonly partitionId: string | null;
+  readonly revision: number;
   readonly api: ReturnType<typeof createApiClient>;
   startSession: (session: ApiSession) => string | null;
   endSession: () => void;

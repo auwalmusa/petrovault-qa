@@ -1,10 +1,23 @@
 import { Layers3 } from "lucide-react";
 import { Navigate, NavLink, Route, Routes } from "react-router";
 import { SessionControl } from "./session/SessionControl";
+import { useSession } from "./session/context";
+import { AuditLedgerPage } from "./pages/AuditLedgerPage";
+import { CvShapComparatorPage } from "./pages/CvShapComparatorPage";
+import { QaInspectorPage } from "./pages/QaInspectorPage";
+import { WellLogViewerPage } from "./pages/WellLogViewerPage";
 import { WorkspaceView } from "./workspaces/WorkspaceView";
 import { defaultWorkspace, workspaces } from "./workspaces/routes";
 
+const pages = {
+  "/ingest": QaInspectorPage,
+  "/well-logs": WellLogViewerPage,
+  "/experiments": CvShapComparatorPage,
+  "/audit": AuditLedgerPage,
+};
+
 export function App() {
+  const { revision } = useSession();
   return (
     <div className="app-shell">
       <a href="#main-content" className="skip-link">Skip to content</a>
@@ -28,14 +41,15 @@ export function App() {
           <SessionControl />
         </header>
         <main id="main-content" tabIndex={-1} className="px-4 py-7 sm:px-8 sm:py-10 xl:px-12">
-          <Routes>
-            {workspaces.map((workspace) => (
-              <Route
-                key={workspace.path}
-                path={workspace.path}
-                element={<WorkspaceView workspace={workspace} />}
-              />
-            ))}
+          <Routes key={revision}>
+            {workspaces.map((workspace) => {
+              const Page = pages[workspace.path];
+              return (
+                <Route key={workspace.path} path={workspace.path}
+                  element={<WorkspaceView workspace={workspace}><Page /></WorkspaceView>}
+                />
+              );
+            })}
             <Route path="*" element={<Navigate to={defaultWorkspace} replace />} />
           </Routes>
         </main>

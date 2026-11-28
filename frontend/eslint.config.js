@@ -5,7 +5,7 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  { ignores: ["dist"] },
+  { ignores: ["dist", "test-results", "playwright-report"] },
   js.configs.recommended,
   {
     files: ["**/*.{ts,tsx}"],

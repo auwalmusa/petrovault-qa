@@ -9,9 +9,11 @@
     "gen:api": "openapi-typescript ../docs/openapi.json -o src/api/schema.d.ts --alphabetize --default-non-nullable false",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
-    "build": "vite build --configLoader runner"
+    "build": "vite build --configLoader runner",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
+    "fflate": "^0.8.3",
     "lucide-react": "^0.468.0",
     "openapi-fetch": "^0.15.0",
     "react": "^19.2.0",
@@ -20,6 +22,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.1.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.2.0",

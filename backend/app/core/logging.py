@@ -11,7 +11,11 @@
   names a credential (``authorization``, ``token``, ``secret``, ``password``,
   ``cookie``, ``api_key`` ...) or a raw data payload (``body``, ``payload``,
   ``curves``, ``rows`` ...) become ``"[REDACTED]"``; in free text, bearer tokens,
-  compact JWTs, PEM blocks and URL user-info credentials are masked.
+  compact JWTs, PEM blocks, URL user-info credentials and absolute filesystem paths
+  are masked.
+* Exceptions are logged as ``{"type": <class name>, "frames": [<relative/path.py:line:
+  function>, ...]}`` - never a formatted multi-line traceback (absolute paths, source
+  lines, exception messages).
 * :class:`RequestTelemetryMiddleware` (pure ASGI, outermost) opens an OpenTelemetry
   ``SERVER`` span per request (continuing an inbound W3C ``traceparent``), binds the
   request context for every log record emitted while handling it and writes one
@@ -37,6 +41,8 @@ import traceback
 from collections.abc import Mapping, MutableMapping
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from pathlib import Path
+from types import TracebackType
 from typing import Any, Final
 
 from opentelemetry import trace
@@ -51,6 +57,7 @@ from backend.app.api.errors import API_PREFIX, normalized_path, request_id
 from backend.app.db.session import PARTITION_PATTERN
 
 REDACTED: Final = "[REDACTED]"
+REDACTED_PATH: Final = "[PATH]"
 ACCESS_LOGGER: Final = "petrovault.access"
 MAX_MESSAGE_CHARS: Final = 4096
 MAX_DEPTH: Final = 6
@@ -74,7 +81,18 @@ _TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"(?i)\b((?:access|refresh|id)?_?token|secret|password|passwd)"
                 r"(\s*[=:]\s*)[^\s,;&]+"), rf"\1\2{REDACTED}"),
     (re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"), rf"\1{REDACTED}@"),
+    # Absolute filesystem paths (deployment layout, usernames): Windows drive / UNC
+    # paths and POSIX paths under well-known roots. URL paths (``/api/v1/...``) and
+    # ``scheme://host/...`` are untouched.
+    (re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'<>|,;]*"), REDACTED_PATH),
+    (re.compile(r"(?<![^\s\"'(=\[])\\\\[^\s\"'<>|,;]+"), REDACTED_PATH),
+    (re.compile(r"(?<![\w/.:~-])/(?:home|root|usr|opt|var|tmp|srv|app|etc|run|Users|"
+                r"proc|mnt|private|workspace|code|builds|lib|nix|snap)/[^\s\"'<>,;)]*"),
+     REDACTED_PATH),
 )
+MAX_FRAMES: Final = 20
+_PROJECT_ROOT: Final = Path(__file__).resolve().parents[3].as_posix().rstrip("/") + "/"
+_LIBRARY_MARKERS: Final = ("/site-packages/", "/dist-packages/")
 _RESERVED: Final = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
 
 _request_context: ContextVar[MutableMapping[str, Any] | None] = ContextVar(
@@ -159,6 +177,33 @@ def bind(**fields: Any) -> None:
 # ============================================================ formatter
 
 
+def relative_source(filename: str) -> str:
+    """A frame's file as a repo- or package-relative POSIX path, never absolute.
+
+    ``<project>/backend/app/x.py`` -> ``backend/app/x.py``;
+    ``.../site-packages/starlette/routing.py`` -> ``starlette/routing.py``; anything
+    else is reduced to its base name (``<frozen runpy>`` stays as is).
+    """
+    posix = filename.replace("\\", "/")
+    if posix.startswith("<"):
+        return posix
+    for marker in _LIBRARY_MARKERS:
+        if marker in posix:
+            return posix.rsplit(marker, 1)[1]
+    if posix.lower().startswith(_PROJECT_ROOT.lower()):
+        return posix[len(_PROJECT_ROOT):]
+    return posix.rsplit("/", 1)[-1]
+
+
+def exception_frames(tb: TracebackType | None) -> list[str]:
+    """Innermost :data:`MAX_FRAMES` frames as ``relative/path.py:line:function`` -
+    no absolute paths, source lines or exception messages."""
+    frames = traceback.extract_tb(tb)[-MAX_FRAMES:]
+    return [redact_text(f"{relative_source(f.filename)}:{f.lineno}:{f.name}")
+            for f in frames]
+
+
+
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         out: dict[str, Any] = {
@@ -179,10 +224,10 @@ class JsonFormatter(logging.Formatter):
             if name not in _RESERVED and name != "pv" and not name.startswith("_"):
                 out[name] = redact(value, name)
         if record.exc_info and record.exc_info[0] is not None:
-            out["exception"] = {
-                "type": record.exc_info[0].__name__,
-                "stack": redact_text("".join(traceback.format_exception(*record.exc_info))),
-            }
+            # Never the formatted traceback: it embeds absolute filesystem paths,
+            # source lines and the exception message (SQL, object keys, payloads).
+            out["exception"] = {"type": record.exc_info[0].__name__,
+                                "frames": exception_frames(record.exc_info[2])}
         return json.dumps(out, default=str, ensure_ascii=False, sort_keys=True)
 
 

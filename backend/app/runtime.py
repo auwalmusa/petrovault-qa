@@ -29,7 +29,7 @@ from backend.app.assurance.ledger import (
     Ed25519CheckpointSigner,
     Ed25519CheckpointVerifier,
 )
-from backend.app.config import Settings, StorageRole
+from backend.app.config import Settings, StorageRole, enforce_transport_security
 from backend.app.db.session import (
     SessionFactory,
     create_db_engine,
@@ -164,13 +164,19 @@ class Runtime:
 
 
 def production_runtime(settings: Settings) -> Runtime:  # pragma: no cover - live services
-    """Runtime wired to MinIO (role-bound identities), PEM keys and Celery."""
+    """Runtime wired to MinIO (role-bound identities), PEM keys and Celery.
+
+    Shared by the API (``create_app``) and a standalone worker (:func:`ensure_runtime`),
+    so both refuse plaintext dependency URLs outside ``local-dev`` (SPEC 6.1.4) before
+    opening any connection.
+    """
     import os
 
     from backend.app.storage.s3 import S3ObjectStore
     from backend.app.workers.celery_app import create_celery
     from backend.app.workers.tasks import CeleryDispatcher
 
+    enforce_transport_security(settings)
     if not settings.minio_endpoint:
         raise RuntimeError("MINIO_ENDPOINT is required")
     endpoint = settings.minio_endpoint

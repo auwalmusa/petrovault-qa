@@ -33,7 +33,14 @@ from backend.app.api.authorization import (
     is_registered_path,
     match_template,
 )
-from backend.app.api.errors import API_PREFIX, PUBLIC_PATHS, envelope, normalized_path
+from backend.app.api.errors import (
+    API_PREFIX,
+    PUBLIC_PATHS,
+    canonical_path,
+    envelope,
+    is_canonical_request_path,
+    route_path,
+)
 from backend.app.config import Settings
 from backend.app.core import logging as telemetry
 from backend.app.core.security import JWTAuthenticator, unauthorized
@@ -161,6 +168,10 @@ def principal(request: Request) -> Principal:
     return caller
 
 
+def _under_api(path: str) -> bool:
+    return path == API_PREFIX or path.startswith(f"{API_PREFIX}/")
+
+
 class AuthGateMiddleware:
     """Authenticate and authorize ``/api/v1`` data requests before routing/body parsing.
 
@@ -173,6 +184,13 @@ class AuthGateMiddleware:
     403. For a path that matches no registered template the request is still
     authenticated first (an anonymous caller learns nothing about which routes
     exist), then falls through to the sanitized 404/405.
+
+    Matching uses :func:`~backend.app.api.errors.canonical_path` (repeated and
+    trailing slashes collapsed) with Starlette's own regex semantics, so the gate
+    sees a superset of what the router dispatches. A non-canonical form (``//``,
+    dot segments, control characters such as ``%0A``, backslashes, encoded ``/``)
+    is RBAC-checked against the template it canonicalizes to and then refused with
+    a sanitized 404 - it never reaches the router or a body parser.
     """
 
     def __init__(self, app: ASGIApp, *, fastapi_app: FastAPI) -> None:
@@ -180,9 +198,12 @@ class AuthGateMiddleware:
         self.fastapi_app = fastapi_app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = normalized_path(scope)
-        if (scope["type"] != "http" or path in PUBLIC_PATHS
-                or not (path == API_PREFIX or path.startswith(f"{API_PREFIX}/"))):
+        path = canonical_path(scope)
+        canonical = is_canonical_request_path(scope)
+        # Skip the gate only when the canonical *and* the raw view agree: a public probe
+        # requested in canonical form, or a path outside /api/v1 under both views.
+        outside = not (_under_api(path) or _under_api(route_path(scope)))
+        if scope["type"] != "http" or (canonical and path in PUBLIC_PATHS) or outside:
             await self.app(scope, receive, send)
             return
         request = Request(scope)
@@ -193,6 +214,8 @@ class AuthGateMiddleware:
                 authorize(caller, request.method, template)
             elif is_registered_path(path):
                 raise forbidden()  # unlisted method on a data route (SPEC 3.2.3)
+            if not canonical:
+                raise ServiceError("NOT_FOUND", "Resource not found")
         except ServiceError as exc:
             headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else None
             response = envelope(request, exc.status, exc.code, exc.message, exc.details,

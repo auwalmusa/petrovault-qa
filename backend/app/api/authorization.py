@@ -47,6 +47,11 @@ ROUTE_ROLES: Final[dict[tuple[str, str], frozenset[str]]] = {
 ROUTE_PERMISSIONS: Final[dict[tuple[str, str], frozenset[str]]] = {
     ("GET", "/experiments/{experiment_id}/export/script"): frozenset({"export:script"}),
 }
+# Multipart upload routes (SPEC 3.4.3): the only routes allowed a body above the
+# JSON cap. Every other request is held to ``Settings.max_body_bytes``.
+UPLOAD_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset({
+    ("POST", "/wells/{well_id}/curves/ingest"),
+})
 
 
 @lru_cache(maxsize=1)
@@ -57,15 +62,24 @@ def _compiled() -> tuple[tuple[str, str, re.Pattern[str]], ...]:
                  for method, template in entries)
 
 
-def match_template(method: str, path: str) -> str | None:
-    """The registered template a raw request path resolves to (``None``: unlisted).
+def _matches(pattern: re.Pattern[str], path: str) -> bool:
+    # ``re.match`` - *not* ``fullmatch`` - exactly as ``starlette.routing.Route.matches``
+    # does: ``$`` also matches before a trailing newline, so ``.../ingest%0A`` is routed
+    # to the ingest handler and must be seen by every pre-routing guard as well.
+    return pattern.match(path) is not None
 
-    Used by the pre-routing auth gate. The route dependency re-authorizes against the
-    template FastAPI actually matched, so a looser match here can never grant access.
+
+def match_template(method: str, path: str) -> str | None:
+    """The registered template a canonical request path resolves to (``None``: unlisted).
+
+    ``path`` is :func:`~backend.app.api.errors.canonical_path` of the scope. Used by
+    the pre-routing auth gate, body/upload limits and telemetry. The route dependency
+    re-authorizes against the template FastAPI actually matched, so a looser match
+    here can never grant access.
     """
     method = method.upper()
     for registered, template, pattern in _compiled():
-        if registered == method and pattern.fullmatch(path):
+        if registered == method and _matches(pattern, path):
             return template
     return None
 
@@ -76,7 +90,13 @@ def is_registered_path(path: str) -> bool:
     The auth gate uses it to deny (403) methods absent from the matrix - ``HEAD``,
     ``OPTIONS``, ``PATCH`` ... - on data routes, instead of leaking a 405.
     """
-    return any(pattern.fullmatch(path) for _, _, pattern in _compiled())
+    return any(_matches(pattern, path) for _, _, pattern in _compiled())
+
+
+def is_upload_route(method: str, path: str) -> bool:
+    """``(method, canonical path)`` is a multipart upload route (:data:`UPLOAD_ROUTES`)."""
+    template = match_template(method, path)
+    return template is not None and (method.upper(), template) in UPLOAD_ROUTES
 
 
 def forbidden() -> ServiceError:

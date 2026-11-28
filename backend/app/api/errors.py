@@ -13,6 +13,7 @@ payload, exception class, SQL, object key or file path can reach a client.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -23,6 +24,10 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ValidationError
+
+# ``get_route_path`` is the exact function ``starlette.routing`` matches routes with (it
+# is not re-exported publicly); a relocation fails loudly at import, never diverges.
+from starlette._utils import get_route_path
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.app.services.errors import ServiceError
@@ -99,23 +104,63 @@ def request_id(request: Request) -> str:
 def route_path(scope: Mapping[str, Any]) -> str:
     """The application-relative request path: ``scope["path"]`` minus ``root_path``.
 
-    Mirrors Starlette's routing so that an ASGI mount / ``--root-path`` prefix can never
-    make a path look "outside" ``/api/v1`` to the pre-routing guards while the router
-    still dispatches it to a data route.
+    Delegates to Starlette's own :func:`~starlette.routing.get_route_path` - the exact
+    function the router matches against - so an ASGI mount / ``--root-path`` prefix
+    can never make a path look "outside" ``/api/v1`` to the pre-routing guards while
+    the router still dispatches it to a data route.
     """
-    path = str(scope.get("path", ""))
-    root = str(scope.get("root_path", "") or "")
-    if root and path.startswith(root) and (len(path) == len(root)
-                                           or path[len(root)] == "/"):
-        path = path[len(root):]
-    return path or "/"
+    return get_route_path(dict(scope)) or "/"
+
+
+_REPEATED_SLASHES: Final = re.compile(r"/{2,}")
+# Control characters (``%0A``, ``%00`` ...) and backslashes never occur in a canonical
+# path; ``$`` in Starlette's route regexes even matches before a trailing newline.
+_UNSAFE_CHARACTERS: Final = re.compile(r"[\x00-\x1f\x7f\\]")
+# Percent-encoded separators: the router sees the *decoded* path, a proxy the raw one.
+_ENCODED_SEPARATORS: Final = re.compile(rb"%(2f|5c)", re.IGNORECASE)
+
+
+def canonical_path(scope: Mapping[str, Any]) -> str:
+    """The single path form every pre-routing guard (RBAC gate, body/upload limits,
+    telemetry) matches against.
+
+    :func:`route_path` with runs of slashes collapsed, ``.`` / ``..`` segments resolved
+    (as an RFC 3986 normalizing proxy would) and trailing slashes removed
+    (``/api/v1//wells/./`` -> ``/api/v1/wells``). It is a *superset* view of the
+    router: any path Starlette would dispatch (or redirect) to a route canonicalizes
+    to that route's template, so a guard can never miss a request the router serves.
+    """
+    segments: list[str] = []
+    for segment in _REPEATED_SLASHES.sub("/", route_path(scope)).split("/"):
+        if segment == "..":
+            if segments:
+                segments.pop()
+        elif segment not in ("", "."):
+            segments.append(segment)
+    return "/" + "/".join(segments)
 
 
 def normalized_path(scope: Mapping[str, Any]) -> str:
-    """:func:`route_path` without trailing slashes (``/api/v1/wells/`` -> ``/api/v1/wells``),
-    so RBAC sees the template the router would redirect to."""
+    """Backwards-compatible alias of :func:`canonical_path`."""
+    return canonical_path(scope)
+
+
+def is_canonical_request_path(scope: Mapping[str, Any]) -> bool:
+    """``False`` for paths whose router view could diverge from a proxy's / the guards'.
+
+    Rejected forms: repeated slashes (other than a single trailing slash, which the
+    router answers with a body-less redirect), ``.`` / ``..`` segments, control
+    characters, backslashes, and a percent-encoded slash or backslash (``%2F``,
+    ``%5C``) in ``raw_path``.
+    """
     path = route_path(scope)
-    return path.rstrip("/") or "/"
+    body = path[:-1] if path.endswith("/") and path != "/" else path
+    if "//" in body or _UNSAFE_CHARACTERS.search(path):
+        return False
+    if any(segment in (".", "..") for segment in body.split("/")):
+        return False
+    raw = scope.get("raw_path")
+    return not (isinstance(raw, bytes | bytearray) and _ENCODED_SEPARATORS.search(raw))
 
 
 def _timestamp() -> str:
@@ -212,6 +257,23 @@ def validation_error_response(request: Request, exc: ValidationError) -> JSONRes
                     validation_details(exc.errors(include_input=False)))
 
 
+def log_unhandled(request: Request, exc: BaseException) -> None:
+    """One sanitized JSON record for an unhandled error.
+
+    Only the exception *class*, request id, route template and error code are logged
+    - never ``exc_info``: a formatted traceback carries absolute filesystem paths,
+    source lines and exception messages (SQL, object keys, payload fragments).
+    """
+    # Deferred: backend.app.core.logging imports this module (import cycle).
+    from backend.app.core.logging import route_template
+
+    logger.error("unhandled API error", extra={"pv": {
+        "error_code": "INTERNAL_ERROR", "exception_type": type(exc).__name__,
+        "request_id": request_id(request),
+        "route": route_template(request.scope, request.method),
+    }})
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ServiceError)
     async def _service(request: Request, exc: ServiceError) -> JSONResponse:
@@ -240,8 +302,10 @@ def install_error_handlers(app: FastAPI) -> None:
         request_id(request)
         try:
             response = await call_next(request)
-        except Exception:  # last line of defense: never a traceback on the wire
-            logger.exception("unhandled API error")
+        # Last line of defense: never a traceback on the wire. Deliberately logged
+        # without exc_info (sanitized record via log_unhandled), hence the noqa.
+        except Exception as exc:  # noqa: BLE001
+            log_unhandled(request, exc)
             return envelope(request, 500, "INTERNAL_ERROR", "Internal server error")
         for key, value in _headers(request).items():
             response.headers.setdefault(key, value)

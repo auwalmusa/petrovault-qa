@@ -8,11 +8,15 @@ all of them through the compose/Helm manifests.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
+from urllib.parse import parse_qs, urlsplit
+
+logger = logging.getLogger(__name__)
 
 AuthMode = Literal["jwt", "development", "disabled"]
 AUTH_MODES: Final[tuple[AuthMode, ...]] = ("jwt", "development", "disabled")
@@ -21,6 +25,17 @@ StorageRole = Literal["api", "worker", "verifier"]
 STORAGE_ROLES: Final[tuple[StorageRole, ...]] = ("api", "worker", "verifier")
 
 DEFAULT_MAX_UPLOAD_BYTES: Final = 100 * 1024 * 1024  # SPEC 3.4.3: 100 MB
+DEFAULT_MAX_BODY_BYTES: Final = 1024 * 1024  # JSON / non-upload request bodies: 1 MiB
+# SPEC 6.1.4: ``PETROVAULT_PROFILE=local-dev`` is the only sanctioned way to run with
+# plaintext dependency URLs; every other value (and the default) requires TLS.
+PROFILE_ENV: Final = "PETROVAULT_PROFILE"
+LOCAL_DEV_PROFILE: Final = "local-dev"
+DEFAULT_PROFILE: Final = "production"
+# libpq modes that verify the server certificate (``require`` encrypts but accepts any
+# certificate, so it is not *authenticated* TLS - SPEC 8 transport row).
+VERIFIED_PG_SSLMODES: Final = frozenset({"verify-ca", "verify-full"})
+_PG_SCHEMES: Final = ("postgresql", "postgres")
+_REDIS_UNVERIFIED: Final = frozenset({"none", "cert_none", "optional", "cert_optional"})
 DEFAULT_LEASE_SECONDS: Final = 300  # SPEC 3.5: 5 minutes
 DEFAULT_MAX_ATTEMPTS: Final = 3  # SPEC 3.5: max_retries = 3
 DEFAULT_AUDIENCE: Final = "petrovault-api"  # SPEC 3.2.1
@@ -120,6 +135,8 @@ class Settings:
     minio_region: str = "us-east-1"
     minio_ca_file: str | None = None
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
+    profile: str = DEFAULT_PROFILE
     lease_seconds: int = DEFAULT_LEASE_SECONDS
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     auth_mode: AuthMode = "jwt"
@@ -178,6 +195,9 @@ class Settings:
             minio_ca_file=source.get("MINIO_CA_FILE"),
             max_upload_bytes=int(source.get("PV_MAX_UPLOAD_BYTES",
                                             str(DEFAULT_MAX_UPLOAD_BYTES))),
+            max_body_bytes=int(source.get("PV_MAX_BODY_BYTES",
+                                          str(DEFAULT_MAX_BODY_BYTES))),
+            profile=(source.get(PROFILE_ENV) or DEFAULT_PROFILE).strip().lower(),
             lease_seconds=int(source.get("PV_LEASE_SECONDS", str(DEFAULT_LEASE_SECONDS))),
             max_attempts=int(source.get("PV_MAX_ATTEMPTS", str(DEFAULT_MAX_ATTEMPTS))),
             auth_mode=auth_mode,
@@ -196,3 +216,76 @@ class Settings:
             process_role=process_role,
             storage_credentials=_storage_credentials(source),
         )
+
+
+# ============================================================ transport security (SPEC 6.1.4)
+
+
+class InsecureTransportError(RuntimeError):
+    """A dependency URL lacks authenticated TLS outside ``PETROVAULT_PROFILE=local-dev``."""
+
+
+def _query(url: str) -> dict[str, list[str]]:
+    return {k.lower(): v for k, v in parse_qs(urlsplit(url).query,
+                                              keep_blank_values=True).items()}
+
+
+def _postgres_verified(url: str) -> bool:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower().split("+", 1)[0]
+    modes = _query(url).get("sslmode", [])
+    return (scheme in _PG_SCHEMES and bool(parts.hostname) and len(modes) == 1
+            and modes[0].strip().lower() in VERIFIED_PG_SSLMODES)
+
+
+def _redis_verified(url: str) -> bool:
+    parts = urlsplit(url)
+    reqs = [v.strip().lower() for v in _query(url).get("ssl_cert_reqs", [])]
+    return (parts.scheme.lower() == "rediss" and bool(parts.hostname)
+            and not any(v in _REDIS_UNVERIFIED for v in reqs))
+
+
+def _https(url: str | None) -> bool:
+    if not url:
+        return False
+    parts = urlsplit(url)
+    return parts.scheme.lower() == "https" and bool(parts.hostname)
+
+
+def insecure_transports(settings: Settings) -> list[str]:
+    """Names (never values: URLs carry credentials) of dependency settings that lack
+    authenticated TLS: PostgreSQL ``sslmode=verify-ca|verify-full``, Redis
+    ``rediss://`` (certificate verification not disabled) for broker and result
+    backend, MinIO/S3 ``https://``."""
+    failures: list[str] = []
+    if not _postgres_verified(settings.database_url):
+        failures.append("DATABASE_URL")
+    if not _redis_verified(settings.redis_url):
+        failures.append("REDIS_URL")
+    if not _redis_verified(settings.celery_result_backend):
+        failures.append("CELERY_RESULT_BACKEND")
+    if not _https(settings.minio_endpoint):
+        failures.append("MINIO_ENDPOINT")
+    return failures
+
+
+def enforce_transport_security(settings: Settings) -> None:
+    """Fail closed at API/worker startup (SPEC 6.1.4).
+
+    Outside ``PETROVAULT_PROFILE=local-dev`` every dependency URL must use
+    authenticated TLS, otherwise :class:`InsecureTransportError` is raised before
+    any connection is attempted. ``local-dev`` logs a startup warning instead. The
+    hermetic test harness never reaches this check: it builds its
+    :class:`~backend.app.runtime.Runtime` in code and passes it to ``create_app``.
+    """
+    if settings.profile == LOCAL_DEV_PROFILE:
+        logger.warning("%s=%s: plaintext dependency URLs are permitted "
+                       "(local development only, never production)",
+                       PROFILE_ENV, LOCAL_DEV_PROFILE)
+        return
+    failures = insecure_transports(settings)
+    if failures:
+        raise InsecureTransportError(
+            "authenticated TLS is required outside "
+            f"{PROFILE_ENV}={LOCAL_DEV_PROFILE}: {', '.join(failures)} "
+            "(PostgreSQL sslmode=verify-ca|verify-full, Redis rediss://, MinIO https://)")

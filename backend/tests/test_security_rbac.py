@@ -28,6 +28,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
@@ -858,7 +859,8 @@ def test_formatter_redacts_secrets_tokens_and_payloads() -> None:
     assert context["well_id"] == "W1" and context["api_key"] == telemetry.REDACTED
     failure = json.loads(lines[-1])
     assert failure["exception"]["type"] == "ValueError"
-    assert "[REDACTED]" in failure["exception"]["stack"]
+    assert "stack" not in failure["exception"]  # T-15: no formatted traceback at all
+    assert all(".py:" in frame for frame in failure["exception"]["frames"])
     assert json.loads(lines[0])["message"].count(telemetry.REDACTED) >= 1
     assert "Bearer [REDACTED]" in json.loads(lines[2])["message"] or         json.loads(lines[2])["message"] == f"raw {telemetry.REDACTED}"
     assert "postgresql://[REDACTED]@db" in json.loads(lines[1])["message"]
@@ -1307,3 +1309,458 @@ def test_openapi_ci_workflow_runs_blocking_drift_gate() -> None:
     assert "python -m backend.app.tools.dump_openapi --out" in workflow
     assert "python -m backend.app.tools.compare_openapi docs/openapi.json" in workflow
     assert "continue-on-error" not in workflow
+
+
+# ============================================================ T-15 red-team regressions
+
+_BOUNDARY: Final = "pv-t15-boundary"
+_SMALL_UPLOAD: Final = 1024  # max_upload_bytes of the size-limited stack
+_CHUNK: Final = 16 * 1024
+
+
+@dataclass
+class AsgiResult:
+    status: int
+    body: bytes
+    delivered: int  # request-body bytes the application pulled from the client
+
+    def json(self) -> dict[str, Any]:
+        data: dict[str, Any] = json.loads(self.body)
+        return data
+
+
+def asgi_request(app: Any, method: str, path: str, *, headers: dict[str, str],
+                 chunks: list[bytes], raw_path: bytes | None = None) -> AsgiResult:
+    """Drive the ASGI app directly: exact ``path`` / ``raw_path`` (no client-side URL
+    normalization) and an explicit body stream (no ``Content-Length`` unless given)."""
+
+    async def run() -> AsgiResult:
+        import anyio
+
+        pending = list(chunks)
+        delivered = 0
+        done = anyio.Event()
+        status = 0
+        body = bytearray()
+
+        async def receive() -> dict[str, Any]:
+            nonlocal delivered
+            if pending:
+                chunk = pending.pop(0)
+                delivered += len(chunk)
+                return {"type": "http.request", "body": chunk, "more_body": bool(pending)}
+            await done.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = int(message["status"])
+            elif message["type"] == "http.response.body":
+                body.extend(message.get("body", b""))
+                if not message.get("more_body", False):
+                    done.set()
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "method": method, "scheme": "http", "path": path,
+            "raw_path": raw_path if raw_path is not None else path.encode(),
+            "root_path": "", "query_string": b"", "client": ("testclient", 5000),
+            "server": ("testserver", 80),
+            "headers": [(k.lower().encode("latin-1"), v.encode("latin-1"))
+                        for k, v in headers.items()],
+        }
+        await app(scope, receive, send)
+        return AsgiResult(status, bytes(body), delivered)
+
+    import anyio
+
+    return anyio.run(run)
+
+
+def multipart_body(size: int) -> bytes:
+    head = (f"--{_BOUNDARY}\r\nContent-Disposition: form-data; name=\"file_format\"\r\n\r\n"
+            f"LAS\r\n--{_BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; "
+            "filename=\"a.las\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+    return head.encode() + b"x" * size + f"\r\n--{_BOUNDARY}--\r\n".encode()
+
+
+def split(data: bytes, size: int = _CHUNK) -> list[bytes]:
+    return [data[i:i + size] for i in range(0, len(data), size)]
+
+
+@pytest.fixture(scope="module")
+def small(env: JwtStack, tmp_path_factory: pytest.TempPathFactory) -> Stack:
+    """Size-limited stack (1 KiB uploads, default 1 MiB JSON cap) with real JWTs."""
+    stack = make_stack(tmp_path_factory.mktemp("t15"), eager=False,
+                       authenticator=env.authenticator, max_upload_bytes=_SMALL_UPLOAD)
+    response = stack.client.post("/api/v1/wells", headers=auth(token_for("admin")),
+                                 json={"well_id": "W1", "well_name": "W1"})
+    assert response.status_code == 201, response.text
+    return stack
+
+
+@pytest.fixture
+def parse_spy(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from starlette import formparsers
+
+    parsed: list[int] = []
+    original = formparsers.MultiPartParser.parse
+
+    async def spy(self: Any) -> Any:
+        parsed.append(1)
+        return await original(self)
+
+    monkeypatch.setattr(formparsers.MultiPartParser, "parse", spy)
+    return parsed
+
+
+_INGEST: Final = "/api/v1/wells/W1/curves/ingest"
+# (ASGI path, raw_path or None, status for an *authorized* oversized upload)
+# 413: forms the router dispatches or redirects (the size guard rejects them);
+# 404: non-canonical forms the gate refuses after RBAC, before any body byte is read.
+_PATH_VARIANTS: Final[list[tuple[str, bytes | None, int]]] = [
+    (_INGEST, None, 413),
+    (f"{_INGEST}/", None, 413),
+    (f"{_INGEST}//", None, 413),
+    (f"{_INGEST}\n", b"/api/v1/wells/W1/curves/ingest%0A", 404),  # Starlette `$` quirk
+    ("/api/v1//wells/W1/curves/ingest", None, 404),
+    ("/api/v1/wells//W1/curves/ingest", None, 404),
+    ("/api/v1/wells/W1/./curves/ingest", None, 404),
+    ("/api/v1/wells/W1/x/../curves/ingest", None, 404),
+    ("/api/v1/wells/W1/curves/ingest", b"/api/v1/wells/W1%2Fcurves/ingest", 404),
+    ("//api/v1/wells/W1/curves/ingest", None, 404),
+]
+_VARIANT_IDS: Final = ["canonical", "slash", "double-slash", "newline", "root-dslash",
+                       "inner-dslash", "dot", "dotdot", "encoded-slash", "leading-dslash"]
+
+
+@pytest.mark.parametrize(("path", "raw_path", "authorized_status"), _PATH_VARIANTS,
+                         ids=_VARIANT_IDS)
+def test_t15_path_variants_hit_rbac_and_upload_cap_before_spooling(
+    small: Stack, parse_spy: list[int], path: str, raw_path: bytes | None,
+    authorized_status: int,
+) -> None:
+    body = multipart_body(200 * 1024)
+    content_type = {"Content-Type": f"multipart/form-data; boundary={_BOUNDARY}",
+                    "Idempotency-Key": "k-t15"}
+    declared = {"Content-Length": str(len(body))}
+    # Viewer: 403 FORBIDDEN from the pre-routing gate for every variant.
+    viewer = asgi_request(small.client.app, "POST", path, raw_path=raw_path,
+                          headers=auth(token_for("viewer")) | content_type | declared,
+                          chunks=split(body))
+    assert viewer.status == 403 and viewer.json()["error"]["code"] == "FORBIDDEN"
+    assert viewer.delivered == 0
+    # Analyst, oversized upload with a declared Content-Length: no byte is read.
+    analyst = asgi_request(small.client.app, "POST", path, raw_path=raw_path,
+                           headers=auth(token_for("analyst")) | content_type | declared,
+                           chunks=split(body))
+    assert analyst.status == authorized_status, analyst.body
+    assert analyst.delivered == 0
+    assert parse_spy == []  # neither request reached the multipart parser
+    # Analyst, chunked (no Content-Length): the size is unknown up front, so a routable
+    # form may start parsing - but the stream is cut at the limit, never spooled whole.
+    # Non-canonical forms are refused by the gate before a single body byte.
+    chunked = asgi_request(small.client.app, "POST", path, raw_path=raw_path,
+                           headers=auth(token_for("analyst")) | content_type,
+                           chunks=split(body))
+    if path.endswith("/"):  # router answers 307 without reading a single body byte
+        assert (chunked.status, chunked.delivered) == (307, 0)
+        chunked = analyst
+    assert chunked.status == authorized_status, chunked.body
+    assert chunked.delivered <= _SMALL_UPLOAD + 64 * 1024 + _CHUNK
+    if authorized_status == 404:
+        assert chunked.delivered == 0 and parse_spy == []
+    for result in (viewer, analyst, chunked):
+        error = result.json()["error"]
+        assert set(error) == {"code", "message", "request_id", "timestamp", "details"}
+        for marker in (b"Traceback", b".py", b"ingest%0A"):
+            assert marker not in result.body
+    if authorized_status == 413:
+        assert analyst.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+        assert analyst.json()["error"]["details"] == [
+            {"field": "file", "issue": f"maximum size is {_SMALL_UPLOAD} bytes"}]
+
+
+def test_t15_route_matcher_parity_with_starlette(small: Stack) -> None:
+    from starlette.routing import Match
+
+    from backend.app.api.errors import canonical_path, is_canonical_request_path
+
+    def scope(path: str, raw: bytes | None = None, method: str = "POST") -> dict[str, Any]:
+        return {"type": "http", "method": method, "path": path, "root_path": "",
+                "raw_path": raw if raw is not None else path.encode(), "headers": []}
+
+    # FastAPI's effective (included-router) route contexts: what the router dispatches on.
+    app = small.client.app
+    assert isinstance(app, FastAPI)
+    contexts = [c for r in app.routes
+                if hasattr(r, "effective_route_contexts")
+                for c in r.effective_route_contexts()]
+    assert contexts
+    # Every path the *router* fully matches is seen by the guards as the same template.
+    for method, candidate in (("POST", _INGEST), ("POST", f"{_INGEST}\n"),
+                              ("GET", "/api/v1/wells/W1\n"), ("POST", "/api/v1/wells\n")):
+        request = scope(candidate, method=method)
+        routed = [str(c.path_format) for c in contexts
+                  if c.matches(request)[0] is Match.FULL]
+        assert routed, candidate
+        template = authorization.match_template(method, canonical_path(request))
+        assert template is not None and routed[0] == f"/api/v1{template}", candidate
+    assert authorization.is_upload_route("POST", f"{_INGEST}\n")
+    assert not authorization.is_upload_route("PUT", _INGEST)
+    assert not authorization.is_upload_route("POST", "/api/v1/wells")
+    assert canonical_path(scope("/api/v1//wells/./W1/x/../")) == "/api/v1/wells/W1"
+    assert canonical_path(scope("/../..")) == "/"
+    assert is_canonical_request_path(scope("/api/v1/wells/"))
+    for bad, raw in (("/api/v1/wells\\W1", None), ("/api/v1/wells/W1", b"/api%2fv1"),
+                     ("/api/v1/x/\x00", None), ("/api/v1/wells/..", None)):
+        assert not is_canonical_request_path(scope(bad, raw)), bad
+
+
+def test_t15_public_probe_variants_cannot_skip_the_gate(small: Stack) -> None:
+    # A probe path that is only "public" after canonicalization is still gated.
+    sneaky = asgi_request(small.client.app, "GET", "/api/v1/wells/../healthz",
+                          headers=auth(None), chunks=[])
+    assert sneaky.status == 401
+    assert small.client.get("/api/v1/healthz/", follow_redirects=False).status_code in (
+        200, 307)
+
+
+_BIG_JSON: Final = json.dumps({"well_id": "W-BIG", "well_name": "x" * (2 * 1024 * 1024)})
+
+
+def test_t15_oversized_json_body_is_413_on_content_length(
+    small: Stack, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.requests import Request as StarletteRequest
+
+    buffered: list[int] = []
+    original = StarletteRequest.body
+
+    async def spy(self: StarletteRequest) -> bytes:
+        data = await original(self)
+        buffered.append(len(data))
+        return data
+
+    monkeypatch.setattr(StarletteRequest, "body", spy)
+    response = small.client.post("/api/v1/wells", headers=auth(token_for("admin")) | {
+        "Content-Type": "application/json"}, content=_BIG_JSON.encode())
+    body = assert_error(response, 413, "PAYLOAD_TOO_LARGE")
+    assert body["error"]["details"] == [
+        {"field": "body", "issue": f"maximum size is {1024 * 1024} bytes"}]
+    assert buffered == []  # FastAPI never buffered the body
+    assert response.headers["Connection"] == "close"
+    assert small.client.get("/api/v1/wells/W-BIG",
+                            headers=auth(token_for("admin"))).status_code == 404
+    # A body under the cap still reaches validation (422 for the over-long name).
+    near = json.dumps({"well_id": "W-NEAR", "well_name": "x" * (900 * 1024)})
+    assert small.client.post("/api/v1/wells", headers=auth(token_for("admin")) | {
+        "Content-Type": "application/json"}, content=near.encode()).status_code != 413
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("POST", "/api/v1/wells"), ("POST", "/api/v1/experiments"),
+    ("POST", "/api/v1/audit/ledger/verify"),
+])
+def test_t15_oversized_chunked_json_body_is_413_while_streaming(
+    small: Stack, method: str, path: str,
+) -> None:
+    result = asgi_request(small.client.app, method, path,
+                          headers=auth(token_for("admin")) | {
+                              "Content-Type": "application/json"},
+                          chunks=split(_BIG_JSON.encode(), 64 * 1024))
+    assert result.status == 413, result.body
+    assert result.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+    # Streaming stopped one chunk past the cap - the 2 MiB body was never buffered.
+    assert result.delivered <= 1024 * 1024 + 64 * 1024
+    assert small.client.get("/api/v1/wells/W1",
+                            headers=auth(token_for("admin"))).status_code == 200
+
+
+def test_t15_body_cap_is_configurable_and_validated() -> None:
+    from backend.app.api.upload_limit import RequestSizeLimitMiddleware
+
+    assert Settings().max_body_bytes == 1024 * 1024
+    assert Settings.from_env({"PV_MAX_BODY_BYTES": "4096"}).max_body_bytes == 4096
+    reached: list[bytes] = []
+
+    async def echo(scope: Any, receive: Any, send: Any) -> None:
+        data = b""
+        while True:
+            message = await receive()
+            data += message.get("body", b"")
+            if message["type"] != "http.request" or not message.get("more_body"):
+                break
+        reached.append(data)
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    capped = RequestSizeLimitMiddleware(echo, max_upload_bytes=10**6, max_body_bytes=8)
+    assert asgi_request(capped, "PATCH", "/anything", headers={}, chunks=[b"12345678"]
+                        ).status == 204
+    for method in ("POST", "PUT", "PATCH", "DELETE", "GET"):
+        over = asgi_request(capped, method, "/anything",
+                            headers={"Content-Length": "9"}, chunks=[b"123456789"])
+        assert over.status == 413 and over.delivered == 0, method
+        streamed = asgi_request(capped, method, "/anything", headers={},
+                                chunks=[b"1234", b"56789"])
+        assert streamed.status == 413, method
+        body = json.loads(streamed.body)["error"]
+        assert body["code"] == "PAYLOAD_TOO_LARGE"
+        assert body["details"] == [{"field": "body", "issue": "maximum size is 8 bytes"}]
+    # The app saw the in-limit body, then only a truncated prefix (never > 8 bytes).
+    assert reached[0] == b"12345678" and all(len(b) <= 8 for b in reached)
+    # Multipart upload routes - in any path form - get the upload limit instead.
+    upload = asgi_request(capped, "POST", "/api/v1//wells/W1/curves/ingest/",
+                          headers={"Content-Length": "9"}, chunks=[b"123456789"])
+    assert upload.status == 204
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            RequestSizeLimitMiddleware(echo, max_upload_bytes=10, max_body_bytes=bad)
+
+
+_TLS_DB: Final = ("postgresql+psycopg://petrovault_api:pg-s3cret@postgres:5432/petrovault"
+                  "?sslmode=verify-full&sslrootcert=/run/pki/ca.crt")
+_TLS_REDIS: Final = "rediss://pv-api:redis-s3cret@redis:6379/0?ssl_cert_reqs=required"
+_TLS_MINIO: Final = "https://minio:9000"
+
+
+def _prod_env(**overrides: str) -> dict[str, str]:
+    base = {"DATABASE_URL": _TLS_DB, "REDIS_URL": _TLS_REDIS, "MINIO_ENDPOINT": _TLS_MINIO,
+            "OAUTH_ISSUER": ISSUER}
+    return {k: v for k, v in (base | overrides).items() if v}
+
+
+@pytest.mark.parametrize(("overrides", "failing"), [
+    ({"DATABASE_URL": "postgresql://petrovault_api:pg-s3cret@postgres:5432/petrovault"},
+     "DATABASE_URL"),
+    ({"DATABASE_URL": "postgresql://u:pg-s3cret@postgres/pv?sslmode=require"},
+     "DATABASE_URL"),
+    ({"DATABASE_URL": "postgresql://u:pg-s3cret@postgres/pv?sslmode=disable"},
+     "DATABASE_URL"),
+    ({"DATABASE_URL": "postgresql://u@db/pv?sslmode=verify-full&sslmode=disable"},
+     "DATABASE_URL"),
+    ({"DATABASE_URL": "sqlite:///pv.db"}, "DATABASE_URL"),
+    ({"REDIS_URL": "redis://pv-api:redis-s3cret@redis:6379/0"}, "REDIS_URL"),
+    ({"REDIS_URL": "rediss://pv-api:redis-s3cret@redis:6379/0?ssl_cert_reqs=none"},
+     "REDIS_URL"),
+    ({"REDIS_URL": "memory://"}, "REDIS_URL"),
+    ({"CELERY_RESULT_BACKEND": "redis://redis:6379/1"}, "CELERY_RESULT_BACKEND"),
+    ({"MINIO_ENDPOINT": "http://minio:9000"}, "MINIO_ENDPOINT"),
+    ({"MINIO_ENDPOINT": ""}, "MINIO_ENDPOINT"),
+    ({"PETROVAULT_PROFILE": "production", "MINIO_ENDPOINT": "http://minio:9000"},
+     "MINIO_ENDPOINT"),
+    ({"PETROVAULT_PROFILE": "local_dev", "REDIS_URL": "redis://redis:6379/0"},
+     "REDIS_URL"),  # a typo of the profile name fails closed
+], ids=["pg-plain", "pg-require", "pg-disable", "pg-duplicate", "sqlite", "redis-plain",
+        "rediss-noverify", "redis-memory", "result-backend", "minio-http", "minio-missing",
+        "explicit-production", "profile-typo"])
+def test_t15_production_config_with_plaintext_urls_fails_closed_at_startup(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, str], failing: str,
+) -> None:
+    from backend.app import main, runtime
+    from backend.app.config import InsecureTransportError, enforce_transport_security
+
+    env = _prod_env(**overrides)
+    settings = Settings.from_env(env)
+    with pytest.raises(InsecureTransportError, match=failing) as caught:
+        enforce_transport_security(settings)
+    for secret in ("pg-s3cret", "redis-s3cret", "postgres:5432", "minio:9000"):
+        assert secret not in str(caught.value)
+    # API startup: the production factory refuses before building any runtime.
+    for name in (*_prod_env(), "CELERY_RESULT_BACKEND", "PETROVAULT_PROFILE",
+                 "PV_AUTH_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    built: list[Settings] = []
+    monkeypatch.setattr(main, "production_runtime", lambda s: built.append(s))
+    with pytest.raises(InsecureTransportError, match=failing):
+        main.create_app()
+    assert built == []
+    # Worker startup shares production_runtime, which checks before any connection.
+    with pytest.raises(InsecureTransportError, match=failing):
+        runtime.production_runtime(settings)
+
+
+def test_t15_authenticated_tls_config_passes_and_local_dev_is_explicit() -> None:
+    from backend.app.config import enforce_transport_security, insecure_transports
+
+    secure = Settings.from_env(_prod_env())
+    assert secure.profile == "production"
+    assert secure.celery_result_backend == _TLS_REDIS  # inherits the TLS broker URL
+    assert insecure_transports(secure) == []
+    enforce_transport_security(secure)
+    verify_ca = Settings.from_env(_prod_env(
+        DATABASE_URL="postgres://u@db/pv?SSLMODE=verify-ca",
+        REDIS_URL="rediss://u@redis:6379/0"))
+    assert insecure_transports(verify_ca) == []
+    plaintext = {"DATABASE_URL": "postgresql://u:p@postgres/pv",
+                 "REDIS_URL": "redis://redis:6379/0", "MINIO_ENDPOINT": "http://minio:9000"}
+    local = Settings.from_env(plaintext | {"PETROVAULT_PROFILE": " Local-Dev "})
+    assert local.profile == "local-dev"
+    with capture_json_logs() as lines:
+        enforce_transport_security(local)  # permitted, with a startup warning
+    warning = json.loads(lines[-1])
+    assert warning["level"] == "WARNING" and "local-dev" in warning["message"]
+    # In-code (test-harness) Settings default to the strict production profile.
+    assert Settings().profile == "production" and insecure_transports(Settings())
+
+
+def test_t15_unhandled_500_log_is_sanitized_without_traceback_or_paths(
+    env: JwtStack, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_path = str(ROOT / "backend" / "app" / "secret_module.py")
+
+    class Boom:
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError(f"db exploded at {secret_path} SELECT * FROM wells")
+
+    monkeypatch.setattr(env.stack.runtime, "session_factory", Boom())
+    with capture_json_logs() as lines:
+        response = env.client.get("/api/v1/wells/W1", headers=auth(token_for("viewer")))
+    body = assert_error(response, 500, "INTERNAL_ERROR")
+    text = "\n".join(lines)
+    for leaked in ("Traceback", 'File "', secret_path, str(ROOT), ROOT.as_posix(),
+                   "SELECT", "db exploded", "secret_module"):
+        assert leaked not in text, leaked
+    assert not re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]|/home/|/usr/|site-packages", text)
+    records = [json.loads(line) for line in lines]
+    failure = next(r for r in records if r["message"] == "unhandled API error")
+    assert failure["level"] == "ERROR"
+    assert failure["error_code"] == "INTERNAL_ERROR"
+    assert failure["exception_type"] == "RuntimeError"
+    assert failure["route"] == "/api/v1/wells/{well_id}"
+    assert failure["request_id"] == FIXED_REQUEST_ID == body["error"]["request_id"]
+    assert "exception" not in failure  # no exc_info at all
+    assert all("\n" not in line for line in lines)  # one single-line JSON record each
+
+
+def test_t15_formatter_never_emits_tracebacks_or_absolute_paths() -> None:
+    logger = logging.getLogger("backend.app.t15.paths")
+    windows = "C:\\Users\\svc\\petrovault\\backend\\app\\x.py"
+    with capture_json_logs() as lines:
+        try:
+            raise OSError(f"cannot open {windows} or /home/svc/pv/keys.pem")
+        except OSError:
+            logger.exception("failure reading %s and /opt/pv/cfg.yaml", windows)
+        logger.warning("UNC \\\\fileserver\\share\\pv.db; route /api/v1/wells kept; "
+                       "url https://minio:9000/var/bucket kept")
+    failure, other = (json.loads(line) for line in lines)
+    assert failure["exception"]["type"] == "OSError"
+    assert "stack" not in failure["exception"]
+    frames = failure["exception"]["frames"]
+    assert frames == [f for f in frames if not re.match(r"^([A-Za-z]:|/|\\\\)", f)]
+    assert any(f.startswith("backend/tests/test_security_rbac.py:") for f in frames)
+    text = "\n".join(lines)
+    for leaked in (windows, "/home/svc", "/opt/pv", "fileserver", "Traceback",
+                   "cannot open"):
+        assert leaked not in text, leaked
+    assert failure["message"].count(telemetry.REDACTED_PATH) == 2
+    assert "/api/v1/wells" in other["message"]
+    assert "https://minio:9000/var/bucket" in other["message"]
+    assert telemetry.relative_source("<frozen runpy>") == "<frozen runpy>"
+    assert telemetry.relative_source(
+        "/usr/lib/python3/site-packages/starlette/routing.py") == "starlette/routing.py"
+    assert telemetry.relative_source("/somewhere/else/mod.py") == "mod.py"

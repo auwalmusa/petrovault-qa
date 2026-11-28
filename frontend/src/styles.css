@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Segoe UI", system-ui, sans-serif;
+  --color-canvas: #f5f7f6;
+  --color-ink: #182823;
+  --color-muted: #52655e;
+  --color-line: #dce5df;
+  --color-sidebar: #142621;
+  --color-accent: #12624b;
+}
+
+@layer base {
+  body {
+    @apply min-w-0 bg-canvas font-sans text-ink antialiased;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-4 outline-accent;
+  }
+}
+
+@layer components {
+  .app-shell {
+    @apply min-h-dvh lg:grid lg:grid-cols-[15rem_minmax(0,1fr)];
+  }
+
+  .sidebar {
+    @apply bg-sidebar px-4 py-4 text-white lg:px-4 lg:py-6;
+  }
+
+  .brand {
+    @apply mb-4 flex items-center gap-3 font-semibold tracking-tight lg:mb-9 lg:px-2;
+  }
+
+  .brand-icon {
+    @apply grid size-9 shrink-0 place-items-center rounded-lg bg-[#b9edce] text-sidebar;
+  }
+
+  .workspace-nav {
+    @apply grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-1;
+  }
+
+  .workspace-link {
+    @apply flex min-h-11 items-center gap-2.5 rounded-md border border-transparent px-2.5 py-2 text-sm font-medium text-[#bdcec7];
+  }
+
+  .workspace-link:hover {
+    @apply bg-[#203a31] text-white;
+  }
+
+  .workspace-link:focus-visible {
+    @apply outline-[#b9edce];
+  }
+
+  .workspace-link[aria-current="page"] {
+    @apply border-[#3c6554] bg-[#244438] text-[#daffea];
+  }
+
+  .topbar {
+    @apply flex min-h-16 items-center justify-end gap-4 border-b border-line bg-white px-4 sm:justify-between sm:px-8 xl:px-12;
+  }
+
+  .partition-status {
+    @apply flex min-w-0 items-center gap-2 rounded-full border border-line bg-canvas px-2.5 py-1.5 text-xs font-medium text-muted sm:max-w-56;
+  }
+
+  .partition-dot {
+    @apply size-2 shrink-0 rounded-full bg-[#768982];
+  }
+
+  .partition-dot[data-active="true"] {
+    @apply bg-accent;
+  }
+
+  .button {
+    @apply inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold;
+  }
+
+  .button-secondary {
+    @apply border-line bg-white hover:bg-canvas;
+  }
+
+  .button-primary {
+    @apply border-accent bg-accent text-white hover:bg-[#0c513e];
+  }
+
+  .icon-button {
+    @apply grid size-9 shrink-0 cursor-pointer place-items-center rounded-md text-muted hover:bg-canvas;
+  }
+
+  .session-dialog {
+    @apply fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100%-2rem))] overflow-auto rounded-xl border border-line bg-white p-5 text-ink shadow-xl sm:p-6;
+  }
+
+  .session-dialog::backdrop {
+    @apply bg-[#142621]/55;
+  }
+
+  .session-input {
+    @apply min-h-10 min-w-0 rounded-md border border-[#aebfb5] bg-white px-3 py-2 font-mono text-sm;
+  }
+
+  .workspace-header {
+    @apply rounded-xl border border-line bg-white p-5 sm:p-7;
+    background-image: linear-gradient(115deg, #f0f8f3 0%, #fff 68%);
+  }
+
+  .workspace-icon {
+    @apply grid size-12 place-items-center rounded-lg border border-[#c7e4d4] bg-[#e2f3e9] text-accent;
+  }
+
+  .workspace-panel {
+    @apply mt-5 overflow-hidden rounded-xl border border-line bg-white;
+  }
+
+  .skip-link {
+    @apply sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-10 focus:rounded-md focus:bg-white focus:px-3 focus:py-2;
+  }
+}

@@ -1,0 +1,49 @@
+# Rendered by the nginx entrypoint (envsubst); only ${PV_API_UPSTREAM} is substituted.
+upstream petrovault_api {
+    server ${PV_API_UPSTREAM};
+    keepalive 16;
+}
+
+server {
+    listen 3000;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        include /etc/nginx/security-headers.conf;
+        return 200 "ok\n";
+    }
+
+    # Same-origin API: the SPA calls /api/v1/* (frontend/src/api/client.ts).
+    location /api/ {
+        client_max_body_size 101m;          # SPEC 3.4.3 upload cap (100 MB) + headers
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_pass http://petrovault_api;
+    }
+
+    # Content-hashed build assets.
+    location /assets/ {
+        include /etc/nginx/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # SPA routes.
+    location / {
+        include /etc/nginx/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+        try_files $uri /index.html;
+    }
+}

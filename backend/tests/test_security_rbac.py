@@ -993,6 +993,22 @@ def test_module_level_asgi_app_is_lazy(env: JwtStack) -> None:
     assert calls == [1] and lazy.get() is lazy.get()
 
 
+def test_lifespan_passes_through_the_middleware_stack(env: JwtStack) -> None:
+    # The lifespan scope has no path: the auth gate must hand it on untouched, or
+    # uvicorn logs "ASGI 'lifespan' protocol appears unsupported" and skips startup and
+    # shutdown handlers (found booting deploy/docker-compose.prod.yml).
+    from backend.app import main
+
+    events: list[str] = []
+    app = create_app(env.stack.runtime, env.authenticator, register_runtime=False)
+    app.router.on_startup.append(lambda: events.append("startup"))
+    app.router.on_shutdown.append(lambda: events.append("shutdown"))
+    with TestClient(main.LazyASGIApp(lambda: app)) as client:
+        assert events == ["startup"]
+        assert client.get("/healthz").status_code == 200
+    assert events == ["startup", "shutdown"]
+
+
 def test_root_health_probes_are_public(env: JwtStack) -> None:
     for path in ("/healthz", "/readyz"):
         for headers in ({}, {"Authorization": "Bearer garbage"}):

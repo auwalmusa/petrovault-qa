@@ -2,3 +2,10 @@ field_packs/**/*.las -text
 field_packs/**/manifest.json -text
 docs/openapi.json text eol=lf
 papers/artifacts/** -text
+# T-20: files copied into Linux images / mounted into containers must keep LF endings
+# (core.autocrlf=true checkouts on Windows would otherwise break shebangs and configs).
+deploy/** text eol=lf
+deploy/**/*.ps1 text eol=crlf
+deploy/**/*.tgz binary
+backend/requirements*.lock text eol=lf
+backend/pyproject.toml text eol=lf

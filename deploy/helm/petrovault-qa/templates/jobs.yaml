@@ -1,0 +1,171 @@
+{{- /*
+One-shot bootstrap Jobs (SPEC 6.0 Bootstrap row). They are ordinary release resources -
+not pre-install hooks - because PostgreSQL and MinIO are part of this release and must
+exist first; the Jobs retry (backoffLimit) until their dependency answers. A new Job name
+per release revision re-runs them on every upgrade. The API's /readyz stays 503 (no
+traffic, nothing enqueued for the workers) until both have completed: schema at head
+and buckets/Object Lock/policies in place.
+*/ -}}
+{{- $m := dict "ctx" $ "component" "migrate" -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "pv.fullname" . }}-migrate-r{{ .Release.Revision }}
+  labels:
+    {{- include "pv.componentLabels" $m | nindent 4 }}
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.migrations.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $m | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.api.podSecurityContext) | nindent 8 }}
+      initContainers:
+        # 1. Alembic upgrade + ledger partitions as the schema owner (never api/worker).
+        - name: migrate
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.migrations.image "name" "migrations") }}
+          imagePullPolicy: {{ .Values.migrations.image.pullPolicy }}
+          command:
+            - python
+            - -m
+            - backend.app.db.migrate
+            - --to
+            - head
+            {{- range .Values.migrations.bootstrapPartitions }}
+            - --bootstrap-tenant
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - {name: PETROVAULT_PROFILE, value: production}
+            - {name: DATABASE_URL_FILE, value: /run/secrets/owner/dsn}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: owner, mountPath: /run/secrets/owner, readOnly: true}
+            - {name: pki, mountPath: /run/pki, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        # 2. SPEC 1.1.7 grants: needs superuser (NOLOGIN BYPASSRLS definer role).
+        - name: grants
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.migrations.image "name" "migrations") }}
+          imagePullPolicy: {{ .Values.migrations.image.pullPolicy }}
+          command: ["python", "-m", "backend.app.db.migrate", "--to", "head", "--grants"]
+          env:
+            - {name: PETROVAULT_PROFILE, value: production}
+            - {name: DATABASE_URL_FILE, value: /run/secrets/superuser/dsn}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: superuser, mountPath: /run/secrets/superuser, readOnly: true}
+            - {name: pki, mountPath: /run/pki, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: owner
+          secret:
+            secretName: {{ .Values.migrations.dbOwnerSecret }}
+            defaultMode: 0440
+            items: [{key: dsn, path: dsn}]
+        - name: superuser
+          secret:
+            secretName: {{ .Values.migrations.dbSuperuserSecret }}
+            defaultMode: 0440
+            items: [{key: dsn, path: dsn}]
+        - name: pki
+          secret:
+            secretName: {{ .Values.pki.caSecret }}
+            defaultMode: 0444
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+---
+{{- $b := dict "ctx" $ "component" "minio-bootstrap" }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "pv.fullname" . }}-minio-bootstrap-r{{ .Release.Revision }}
+  labels:
+    {{- include "pv.componentLabels" $b | nindent 4 }}
+spec:
+  backoffLimit: {{ .Values.minioBootstrap.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.minioBootstrap.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.minioBootstrap.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $b | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.minio.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: minio-bootstrap
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.minioBootstrap.image "name" "minioBootstrap") }}
+          imagePullPolicy: {{ .Values.minioBootstrap.image.pullPolicy }}
+          env:
+            - {name: MINIO_ENDPOINT, value: {{ printf "https://%s:9000" (include "pv.host" (dict "ctx" $ "service" "minio")) }}}
+            - {name: MINIO_CA_FILE, value: /run/pki/ca.crt}
+            - {name: MINIO_ROOT_USER_FILE, value: /run/secrets/minio_root_user}
+            - {name: MINIO_ROOT_PASSWORD_FILE, value: /run/secrets/minio_root_password}
+            {{- range $id := list "api" "worker" "verifier" }}
+            - {name: {{ printf "MINIO_%s_ACCESS_KEY_FILE" (upper $id) }}, value: {{ printf "/run/secrets/minio_%s_access_key" $id }}}
+            - {name: {{ printf "MINIO_%s_SECRET_KEY_FILE" (upper $id) }}, value: {{ printf "/run/secrets/minio_%s_secret_key" $id }}}
+            {{- end }}
+            - {name: PV_ANCHOR_RETENTION, value: {{ .Values.minioBootstrap.anchorRetention | quote }}}
+            - {name: PV_EXPORT_EXPIRY_DAYS, value: {{ .Values.minioBootstrap.exportExpiryDays | quote }}}
+          resources:
+            {{- toYaml .Values.minioBootstrap.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: credentials, mountPath: /run/secrets, readOnly: true}
+            - {name: pki, mountPath: /run/pki, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: credentials
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ .Values.minioBootstrap.rootCredentialsSecret }}
+                  items:
+                    - {key: root_user, path: minio_root_user}
+                    - {key: root_password, path: minio_root_password}
+              - secret:
+                  name: {{ .Values.api.minioSecret }}
+                  items:
+                    - {key: access_key, path: minio_api_access_key}
+                    - {key: secret_key, path: minio_api_secret_key}
+              - secret:
+                  name: {{ .Values.worker.minioSecret }}
+                  items:
+                    - {key: access_key, path: minio_worker_access_key}
+                    - {key: secret_key, path: minio_worker_secret_key}
+              - secret:
+                  name: {{ .Values.api.minioVerifierSecret }}
+                  items:
+                    - {key: access_key, path: minio_verifier_access_key}
+                    - {key: secret_key, path: minio_verifier_secret_key}
+        - name: pki
+          secret:
+            secretName: {{ .Values.pki.caSecret }}
+            defaultMode: 0444
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}

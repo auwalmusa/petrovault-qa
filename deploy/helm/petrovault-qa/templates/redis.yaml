@@ -1,0 +1,121 @@
+{{- if .Values.redis.enabled }}
+{{- $c := dict "ctx" $ "component" "redis" -}}
+{{- $r := .Values.redis -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pv.fullname" . }}-redis
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "pv.selectorLabels" $c | nindent 4 }}
+  ports:
+    - {name: redis-tls, port: 6379, targetPort: redis-tls}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "pv.fullname" . }}-redis
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  serviceName: {{ include "pv.fullname" . }}-redis
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "pv.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $c | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" $r.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: redis
+          image: {{ include "pv.image" (dict "ctx" $ "image" $r.image "name" "redis") }}
+          imagePullPolicy: {{ $r.image.pullPolicy }}
+          command:
+            - redis-server
+            - --port
+            - "0"
+            - --tls-port
+            - "6379"
+            - --tls-cert-file
+            - /run/pki/redis.crt
+            - --tls-key-file
+            - /run/pki/redis.key
+            - --tls-ca-cert-file
+            - /run/pki/ca.crt
+            - --tls-auth-clients
+            - {{ ternary "yes" "no" $r.tls.authClients | quote }}
+            - --tls-protocols
+            - TLSv1.2 TLSv1.3
+            - --aclfile
+            - /run/secrets/users.acl
+            - --appendonly
+            - "yes"
+            - --protected-mode
+            - "yes"
+          ports:
+            - {name: redis-tls, containerPort: 6379}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$(cat /run/secrets/healthcheck_password)\" redis-cli --tls --cacert /run/pki/ca.crt -h 127.0.0.1 --user healthcheck --no-auth-warning ping | grep -q PONG"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$(cat /run/secrets/healthcheck_password)\" redis-cli --tls --cacert /run/pki/ca.crt -h 127.0.0.1 --user healthcheck --no-auth-warning ping | grep -q PONG"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $r.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tls, mountPath: /run/pki, readOnly: true}
+            - {name: acl, mountPath: /run/secrets, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $r.tls.existingSecret }}
+            defaultMode: 0440
+            items:
+              - {key: tls.crt, path: redis.crt}
+              - {key: tls.key, path: redis.key}
+              - {key: ca.crt, path: ca.crt}
+        - name: acl
+          secret:
+            secretName: {{ $r.auth.existingSecret }}
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        {{- if not $r.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+  {{- if $r.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "pv.selectorLabels" $c | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $r.persistence.size }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,108 @@
+# PetroVault-QA backend packaging (docs/SPEC.md Sections 5.7.2, 6.0, 6.4).
+#
+# Ranges here declare compatibility; the exact, hash-pinned versions that ship in the
+# runtime images and air-gap wheelhouse live in ``backend/requirements.lock`` (runtime
+# closure) and ``backend/requirements-dev.lock`` (runtime + dev + benchmark). Regenerate
+# both with ``python deploy/scripts/lock_backend.py`` - never hand-edit a lock file.
+#
+# The repository imports the package as ``backend.app...`` from the repository root, so
+# this directory *is* the ``backend`` package (``package-dir`` maps it accordingly).
+
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "petrovault-qa-backend"
+version = "0.5.0"
+description = "PetroVault-QA: blind-well TOC prediction with cryptographic audit trails"
+readme = { text = "See docs/SPEC.md for the authoritative contract.", content-type = "text/plain" }
+requires-python = ">=3.11,<3.13"
+license = { text = "Proprietary" }
+classifiers = [
+    "Private :: Do Not Upload",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    # --- HTTP API ---------------------------------------------------------------
+    "fastapi>=0.165,<0.166",
+    "starlette>=1.10,<2",
+    "uvicorn>=0.54,<0.55",
+    "python-multipart>=0.0.34,<0.1",
+    "pydantic>=2.14,<3",
+    "PyJWT>=2.15,<3",
+    "cryptography>=50,<51",
+    "opentelemetry-api>=1.45,<2",
+    "opentelemetry-sdk>=1.45,<2",
+    # --- Persistence / queue / object storage -----------------------------------
+    "SQLAlchemy>=2.1,<2.2",
+    "alembic>=1.20,<2",
+    "psycopg[binary]>=3.3,<3.4",
+    "celery>=5.7,<5.8",
+    "redis>=8.2,<9",
+    "boto3>=1.44,<2",
+    "botocore>=1.44,<2",
+    # --- Petrophysics / ML (versions frozen into prediction-parity bundles) ------
+    "numpy>=2.4,<2.5",
+    "pandas>=2.3,<2.4",
+    "scipy>=1.15,<1.16",
+    "scikit-learn>=1.5.2,<1.6",
+    "MAPIE==1.6.0",
+    "lightgbm>=4.7,<4.8",
+    "xgboost>=3.2,<3.5",  # 3.2.0 is the newest with Python 3.11 wheels
+    "shap>=0.51,<0.55",  # 0.51.0 is the newest with Python 3.11 wheels
+    "joblib>=1.6,<2",
+    "pyarrow>=26,<27",
+    "lasio>=0.34,<0.35",
+    "packaging>=26",
+    # --- Reports -----------------------------------------------------------------
+    "reportlab>=5.1,<6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2,<10",
+    "pytest-cov>=7.1,<8",
+    "httpx>=0.29,<0.30",
+    "anyio>=4.16,<5",
+    "ruff>=0.17,<0.18",
+    "mypy>=2.4,<3",
+    "bandit>=1.9,<2",
+    "PyYAML>=6,<7",  # deploy asset gates (backend/tests/test_deploy_assets.py)
+]
+# Goldwyer benchmark tooling (backend/app/tools/goldwyer_*): figures, schema checks and
+# the raw .xlsx pyrolysis sheets (pandas.read_excel -> openpyxl).
+benchmark = [
+    "matplotlib>=3.11,<3.12",
+    "jsonschema>=4.26,<5",
+    "openpyxl>=3.1,<4",
+]
+
+[tool.setuptools]
+# This directory is the ``backend`` import package.
+package-dir = { "backend" = "." }
+include-package-data = true
+# Kept in sync with the source tree by backend/tests/test_packaging.py.
+packages = [
+    "backend",
+    "backend.app",
+    "backend.app.api",
+    "backend.app.api.v1",
+    "backend.app.assurance",
+    "backend.app.codegen",
+    "backend.app.core",
+    "backend.app.db",
+    "backend.app.db.migrations",
+    "backend.app.db.migrations.versions",
+    "backend.app.ml",
+    "backend.app.petrophysics",
+    "backend.app.reports",
+    "backend.app.services",
+    "backend.app.storage",
+    "backend.app.tools",
+    "backend.app.workers",
+]
+
+[tool.setuptools.package-data]
+"backend.app.db.migrations" = ["script.py.mako"]

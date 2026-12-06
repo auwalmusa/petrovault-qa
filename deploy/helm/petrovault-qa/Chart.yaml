@@ -1,0 +1,16 @@
+apiVersion: v2
+name: petrovault-qa
+description: >-
+  PetroVault-QA - blind-well TOC prediction with cryptographic audit trails.
+  Air-gapped profile: digest-pinned images, offline PKI/JWKS, TLS to every dependency,
+  non-root read-only pods and default-deny network policies (docs/SPEC.md 6.0 / 6.2).
+type: application
+version: 0.5.0
+appVersion: "0.5.0"
+kubeVersion: ">=1.27.0-0"
+keywords: [petrophysics, toc, conformal-prediction, audit]
+annotations:
+  # PostgreSQL, Redis and MinIO are first-party templates in this chart (no remote
+  # chart dependencies), so nothing is ever fetched on the target and no Chart.lock
+  # is needed (`helm dependency build` never runs).
+  petrovault.io/dependencies: "none (in-chart postgres/redis/minio)"

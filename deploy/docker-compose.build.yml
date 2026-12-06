@@ -1,0 +1,27 @@
+# PetroVault-QA image build file - connected build host only (docs/SPEC.md 6.0).
+#
+#   docker compose -f deploy/docker-compose.build.yml build
+#
+# Kept separate from docker-compose.prod.yml, which must never carry `build:` keys.
+# deploy/scripts/build_images.ps1 wraps this and resolves the resulting digests into
+# deploy/.env and deploy/images.lock.json.
+name: petrovault-qa-build
+
+x-build: &build
+  context: ..
+  args:
+    PV_VERSION: ${PV_VERSION:-dev}
+
+services:
+  api:
+    image: petrovault/api:${PV_VERSION:-dev}
+    build: {<<: *build, dockerfile: deploy/docker/api.Dockerfile}
+  worker:
+    image: petrovault/worker:${PV_VERSION:-dev}
+    build: {<<: *build, dockerfile: deploy/docker/worker.Dockerfile}
+  frontend:
+    image: petrovault/frontend:${PV_VERSION:-dev}
+    build: {<<: *build, dockerfile: deploy/docker/frontend.Dockerfile}
+  minio-bootstrap:
+    image: petrovault/minio-bootstrap:${PV_VERSION:-dev}
+    build: {<<: *build, dockerfile: deploy/docker/minio-bootstrap.Dockerfile}

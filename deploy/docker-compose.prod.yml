@@ -1,0 +1,368 @@
+# PetroVault-QA production Compose stack (docs/SPEC.md 6.0 / 6.1, air-gapped profile).
+#
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env \
+#       up -d --no-build --pull never
+#
+# * Images are referenced by digest only (repository@sha256:...); no `build:` keys here
+#   (SPEC 6.0). Build on a connected host with deploy/docker-compose.build.yml.
+# * Authenticated TLS everywhere (PostgreSQL verify-full, Redis rediss:// + ACL users,
+#   MinIO https) from the offline PKI in ./pki; credentials are Docker secrets read via
+#   *_FILE variables, never environment values. Generate both with
+#   `python deploy/scripts/init_secrets.py`.
+# * Every container: non-root UID/GID, read-only root filesystem, all capabilities
+#   dropped, no-new-privileges, tmpfs for scratch space.
+# * `backend` is an internal network (no egress, not reachable from the host); only the
+#   frontend (3000) and API (8000) publish ports, bound to loopback by default.
+# * Start-up order: postgres/redis/minio healthy -> migrate (owner role) -> migrate-grants
+#   (superuser, SPEC 1.1.7 grants) + minio-bootstrap -> api/worker -> frontend.
+
+name: petrovault-qa
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+x-celery-env: &celery-env
+  CELERY_TASK_SERIALIZER: json
+  CELERY_RESULT_SERIALIZER: json
+  CELERY_ACCEPT_CONTENT: '["json"]'
+
+x-app-env: &app-env
+  <<: *celery-env
+  PETROVAULT_PROFILE: production
+  PV_LOG_LEVEL: ${PV_LOG_LEVEL:-INFO}
+  MINIO_ENDPOINT: https://minio:9000
+  MINIO_CA_FILE: /run/pki/ca.crt
+  MINIO_VERIFIER_ACCESS_KEY_FILE: /run/secrets/minio_verifier_access_key
+  MINIO_VERIFIER_SECRET_KEY_FILE: /run/secrets/minio_verifier_secret_key
+  OAUTH_ISSUER: ${OAUTH_ISSUER:-petrovault-offline-issuer}
+  OAUTH_AUDIENCE: petrovault-api
+  OAUTH_TRUSTED_JWKS_PATH: /etc/petrovault/jwks/trusted_jwks.json
+  PV_CHECKPOINT_KEY_FILE: /run/secrets/checkpoint_ed25519_key
+  PV_CHECKPOINT_KEY_ID: ${PV_CHECKPOINT_KEY_ID:-pv-checkpoint-ed25519-1}
+  PV_EXPORT_KEY_FILE: /run/secrets/export_ed25519_key
+  PV_EXPORT_KEY_ID: ${PV_EXPORT_KEY_ID:-pv-export-ed25519-1}
+
+x-pki-ca: &pki-ca
+  type: bind
+  source: ./pki/ca.crt
+  target: /run/pki/ca.crt
+  read_only: true
+
+services:
+  # ---------------------------------------------------------------- data services
+  postgres:
+    <<: *hardening
+    pids_limit: 512
+    image: ${PV_POSTGRES_IMAGE:-postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
+    user: "70:70"
+    entrypoint: ["/bin/sh", "/etc/petrovault/entrypoint-tls.sh"]
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/pki/postgres.crt
+      - -c
+      - ssl_key_file=/var/run/postgresql/tls/server.key
+      - -c
+      - ssl_ca_file=/run/pki/ca.crt
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+    environment:
+      POSTGRES_DB: petrovault
+      POSTGRES_USER: postgres_bootstrap   # superuser: init + grants job only
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_bootstrap_password
+      POSTGRES_INITDB_ARGS: --data-checksums --auth-local=scram-sha-256 --auth-host=scram-sha-256
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets: [db_bootstrap_password, db_owner_password, db_api_password, db_worker_password]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - {type: bind, source: ./pki/postgres, target: /run/pki, read_only: true}
+      - {type: bind, source: ./postgres/pg_hba.conf, target: /etc/postgresql/pg_hba.conf, read_only: true}
+      - {type: bind, source: ./postgres/entrypoint-tls.sh, target: /etc/petrovault/entrypoint-tls.sh, read_only: true}
+      - {type: bind, source: ./postgres/initdb, target: /docker-entrypoint-initdb.d, read_only: true}
+    tmpfs:
+      - /var/run/postgresql:uid=70,gid=70,mode=0700
+      - /tmp:uid=70,gid=70,mode=0700
+    shm_size: 256m
+    networks: [backend]
+    restart: unless-stopped
+    healthcheck:
+      # TCP probe: the entrypoint's temporary init server listens on the socket only,
+      # so this turns healthy only once the real (TLS) server accepts connections.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "postgres_bootstrap", "-d", "petrovault"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  redis:
+    <<: *hardening
+    pids_limit: 512
+    image: ${PV_REDIS_IMAGE:-redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}
+    user: "999:999"
+    command:
+      - redis-server
+      - --port
+      - "0"
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /run/pki/redis.crt
+      - --tls-key-file
+      - /run/pki/redis.key
+      - --tls-ca-cert-file
+      - /run/pki/ca.crt
+      - --tls-auth-clients
+      - "no"                       # clients authenticate with ACL users (rediss:// + password)
+      - --tls-protocols
+      - TLSv1.2 TLSv1.3
+      - --aclfile
+      - /run/secrets/redis_users_acl
+      - --appendonly
+      - "yes"
+      - --protected-mode
+      - "yes"
+    secrets: [redis_users_acl, redis_healthcheck_password]
+    volumes:
+      - redis_data:/data
+      - {type: bind, source: ./pki/redis, target: /run/pki, read_only: true}
+    tmpfs: [/tmp]
+    networks: [backend]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_healthcheck_password)\" redis-cli --tls --cacert /run/pki/ca.crt -h 127.0.0.1 --user healthcheck --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  minio:
+    <<: *hardening
+    pids_limit: 512
+    image: ${PV_MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:7cba7a29c46ea160cf4680fec4071732fb46837c2ef403bd322cd8ed8a7c2589}
+    user: "1000:1000"
+    command: ["server", "/data", "--certs-dir", "/run/pki/minio", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER_FILE: /run/secrets/minio_root_user          # never given to api/worker
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/minio_root_password
+      MINIO_BROWSER: ${PV_MINIO_CONSOLE:-off}
+      MINIO_UPDATE: "off"
+      MC_CONFIG_DIR: /tmp/.mc
+      HOME: /tmp
+      SSL_CERT_FILE: /run/pki/minio/CAs/ca.crt
+      MC_HOST_local: https://localhost:9000                     # anonymous: health only
+    secrets: [minio_root_user, minio_root_password]
+    volumes:
+      - minio_data:/data
+      - {type: bind, source: ./pki/minio, target: /run/pki/minio, read_only: true}
+    tmpfs: [/tmp]
+    networks: [backend]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 10s
+      retries: 6
+      start_period: 20s
+
+  # ------------------------------------------------------------- one-shot jobs
+  migrate:
+    <<: *hardening
+    pids_limit: 512
+    image: ${PV_API_IMAGE:?set PV_API_IMAGE=petrovault/api@sha256:<digest> (deploy/.env)}
+    user: "1000:1000"
+    command: ["python", "-m", "backend.app.db.migrate", "--to", "head",
+              "--bootstrap-tenant", "${PV_BOOTSTRAP_PARTITION:-petrovault}"]
+    environment:
+      PETROVAULT_PROFILE: production
+      DATABASE_URL_FILE: /run/secrets/db_owner_dsn   # owner role: never given to api/worker
+    secrets: [db_owner_dsn]
+    volumes: [*pki-ca]
+    tmpfs: [/tmp]
+    networks: [backend]
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+    healthcheck: {disable: true}
+
+  migrate-grants:
+    <<: *hardening
+    pids_limit: 512
+    image: ${PV_API_IMAGE:?set PV_API_IMAGE=petrovault/api@sha256:<digest> (deploy/.env)}
+    user: "1000:1000"
+    # SPEC 1.1.7 grants need superuser (the definer role is NOLOGIN BYPASSRLS).
+    command: ["python", "-m", "backend.app.db.migrate", "--to", "head", "--grants"]
+    environment:
+      PETROVAULT_PROFILE: production
+      DATABASE_URL_FILE: /run/secrets/db_bootstrap_dsn
+    secrets: [db_bootstrap_dsn]
+    volumes: [*pki-ca]
+    tmpfs: [/tmp]
+    networks: [backend]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: "no"
+    healthcheck: {disable: true}
+
+  minio-bootstrap:
+    <<: *hardening
+    pids_limit: 512
+    image: ${PV_MINIO_BOOTSTRAP_IMAGE:?set PV_MINIO_BOOTSTRAP_IMAGE=petrovault/minio-bootstrap@sha256:<digest> (deploy/.env)}
+    user: "1000:1000"
+    environment:
+      MINIO_ENDPOINT: https://minio:9000
+      MINIO_CA_FILE: /run/pki/ca.crt
+      MINIO_ROOT_USER_FILE: /run/secrets/minio_root_user          # bootstrap only
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/minio_root_password  # bootstrap only
+      MINIO_API_ACCESS_KEY_FILE: /run/secrets/minio_api_access_key
+      MINIO_API_SECRET_KEY_FILE: /run/secrets/minio_api_secret_key
+      MINIO_WORKER_ACCESS_KEY_FILE: /run/secrets/minio_worker_access_key
+      MINIO_WORKER_SECRET_KEY_FILE: /run/secrets/minio_worker_secret_key
+      MINIO_VERIFIER_ACCESS_KEY_FILE: /run/secrets/minio_verifier_access_key
+      MINIO_VERIFIER_SECRET_KEY_FILE: /run/secrets/minio_verifier_secret_key
+      PV_ANCHOR_RETENTION: ${PV_ANCHOR_RETENTION:-36500d}
+      PV_EXPORT_EXPIRY_DAYS: ${PV_EXPORT_EXPIRY_DAYS:-30}
+    secrets: [minio_root_user, minio_root_password, minio_api_access_key, minio_api_secret_key,
+              minio_worker_access_key, minio_worker_secret_key, minio_verifier_access_key,
+              minio_verifier_secret_key]
+    volumes: [*pki-ca]
+    tmpfs: [/tmp]
+    networks: [backend]
+    depends_on:
+      minio: {condition: service_healthy}
+    restart: "no"
+
+  # ------------------------------------------------------------- application
+  api:
+    <<: *hardening
+    image: ${PV_API_IMAGE:?set PV_API_IMAGE=petrovault/api@sha256:<digest> (deploy/.env)}
+    user: "1000:1000"
+    environment:
+      <<: *app-env
+      PV_PROCESS_ROLE: api
+      DATABASE_URL_FILE: /run/secrets/db_api_dsn
+      REDIS_URL_FILE: /run/secrets/redis_api_url
+      MINIO_API_ACCESS_KEY_FILE: /run/secrets/minio_api_access_key
+      MINIO_API_SECRET_KEY_FILE: /run/secrets/minio_api_secret_key
+    secrets: [db_api_dsn, redis_api_url, minio_api_access_key, minio_api_secret_key,
+              minio_verifier_access_key, minio_verifier_secret_key,
+              checkpoint_ed25519_key, export_ed25519_key]
+    volumes:
+      - *pki-ca
+      - {type: bind, source: ./jwks/trusted_jwks.json, target: /etc/petrovault/jwks/trusted_jwks.json, read_only: true}
+    tmpfs: ["/tmp:size=512m"]
+    ports:
+      - "${PV_API_BIND:-127.0.0.1}:${PV_API_PORT:-8000}:8000"
+    networks: [backend, edge]
+    depends_on:
+      migrate-grants: {condition: service_completed_successfully}
+      minio-bootstrap: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+    healthcheck:
+      # Readiness (SPEC 3.4.1): DB at head, MinIO bootstrapped, Redis and JWKS loaded.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits: {cpus: "2", memory: 4G, pids: 512}
+
+  worker:
+    <<: *hardening
+    image: ${PV_WORKER_IMAGE:?set PV_WORKER_IMAGE=petrovault/worker@sha256:<digest> (deploy/.env)}
+    user: "1000:1000"
+    # -B: embedded beat for the stalled-job recovery sweep; run exactly one such worker.
+    command: ["python", "-m", "celery", "-A", "backend.app.workers.celery_app:app", "worker",
+              "--loglevel=INFO", "--concurrency=${PV_WORKER_CONCURRENCY:-2}",
+              "--without-gossip", "--without-mingle",
+              "-B", "--schedule=/tmp/celerybeat-schedule"]
+    environment:
+      <<: *app-env
+      PV_PROCESS_ROLE: worker
+      CELERY_ACKS_LATE: "true"
+      DATABASE_URL_FILE: /run/secrets/db_worker_dsn
+      REDIS_URL_FILE: /run/secrets/redis_worker_url
+      MINIO_WORKER_ACCESS_KEY_FILE: /run/secrets/minio_worker_access_key
+      MINIO_WORKER_SECRET_KEY_FILE: /run/secrets/minio_worker_secret_key
+    secrets: [db_worker_dsn, redis_worker_url, minio_worker_access_key, minio_worker_secret_key,
+              minio_verifier_access_key, minio_verifier_secret_key,
+              checkpoint_ed25519_key, export_ed25519_key]
+    volumes: [*pki-ca]
+    tmpfs: ["/tmp:size=2g"]
+    networks: [backend]
+    depends_on:
+      migrate-grants: {condition: service_completed_successfully}
+      minio-bootstrap: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {memory: 8G, pids: 1024}
+        reservations: {memory: 4G}
+
+  frontend:
+    <<: *hardening
+    image: ${PV_FRONTEND_IMAGE:?set PV_FRONTEND_IMAGE=petrovault/frontend@sha256:<digest> (deploy/.env)}
+    user: "101:101"
+    environment:
+      PV_API_UPSTREAM: api:8000
+    tmpfs: [/tmp]
+    ports:
+      - "${PV_FRONTEND_BIND:-127.0.0.1}:${PV_FRONTEND_PORT:-3000}:3000"
+    networks: [edge]
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M, pids: 256}
+
+networks:
+  backend:
+    internal: true          # data plane: no egress, no host exposure
+  edge: {}
+
+secrets:
+  db_bootstrap_password:      {file: ./secrets/db_bootstrap_password}
+  db_owner_password:          {file: ./secrets/db_owner_password}
+  db_api_password:            {file: ./secrets/db_api_password}
+  db_worker_password:         {file: ./secrets/db_worker_password}
+  db_bootstrap_dsn:           {file: ./secrets/db_bootstrap_dsn}
+  db_owner_dsn:               {file: ./secrets/db_owner_dsn}
+  db_api_dsn:                 {file: ./secrets/db_api_dsn}
+  db_worker_dsn:              {file: ./secrets/db_worker_dsn}
+  redis_users_acl:            {file: ./secrets/redis_users.acl}
+  redis_healthcheck_password: {file: ./secrets/redis_healthcheck_password}
+  redis_api_url:              {file: ./secrets/redis_api_url}
+  redis_worker_url:           {file: ./secrets/redis_worker_url}
+  minio_root_user:            {file: ./secrets/minio_root_user}
+  minio_root_password:        {file: ./secrets/minio_root_password}
+  minio_api_access_key:       {file: ./secrets/minio_api_access_key}
+  minio_api_secret_key:       {file: ./secrets/minio_api_secret_key}
+  minio_worker_access_key:    {file: ./secrets/minio_worker_access_key}
+  minio_worker_secret_key:    {file: ./secrets/minio_worker_secret_key}
+  minio_verifier_access_key:  {file: ./secrets/minio_verifier_access_key}
+  minio_verifier_secret_key:  {file: ./secrets/minio_verifier_secret_key}
+  checkpoint_ed25519_key:     {file: ./secrets/checkpoint_ed25519.key}
+  export_ed25519_key:         {file: ./secrets/export_ed25519.key}
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:

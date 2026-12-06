@@ -1,0 +1,82 @@
+{
+  "task": "T-19",
+  "as_of": "2026-12-06T00:00:00.000000Z",
+  "runs": {
+    "goldwyer_raw_preflight": {
+      "experiment_id": "afa89ebc-f5cc-5788-9971-7dfa3dd2915d",
+      "data_grade": "D",
+      "blocked_code": "DATA_GRADE_BLOCKED",
+      "blocking_codes": [
+        "DATA_GRADE_BLOCKED"
+      ]
+    },
+    "goldwyer_qc_remediated": {
+      "experiment_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+      "data_grade": "C",
+      "champion": "LightGBM",
+      "ranking": [
+        {
+          "rank": 1,
+          "model_type": "LightGBM",
+          "protocol_b_pooled_oof_rmse": 1.3309489060083424,
+          "protocol_b_pooled_oof_mae": 0.9147914776777724
+        },
+        {
+          "rank": 2,
+          "model_type": "RandomForest",
+          "protocol_b_pooled_oof_rmse": 1.3317834300509808,
+          "protocol_b_pooled_oof_mae": 0.9418916505046884
+        },
+        {
+          "rank": 3,
+          "model_type": "GradientBoosting",
+          "protocol_b_pooled_oof_rmse": 1.3503993288110836,
+          "protocol_b_pooled_oof_mae": 0.9103036794227637
+        },
+        {
+          "rank": 4,
+          "model_type": "XGBoost",
+          "protocol_b_pooled_oof_rmse": 1.3760402349824663,
+          "protocol_b_pooled_oof_mae": 0.9469596069312642
+        }
+      ],
+      "holdout_well_id": null
+    }
+  },
+  "ledger": {
+    "entries": 16,
+    "valid": true,
+    "verification_scope": "full",
+    "signing_key_id": "goldwyer-benchmark-5621e6c359385db7"
+  },
+  "spec_deviations": [
+    {
+      "path": "metrics.json conformal.mapie_version",
+      "spec": "SPEC 5.6 const 0.8.6",
+      "exported": "1.6.0",
+      "reason": "approved runtime is MAPIE 1.6.0 (backend/app/ml/conformal.py); SPEC amendment pending"
+    }
+  ],
+  "artifacts_sha256": {
+    "audit_ledger.json": "9ba5585faf811961cedbce8ca7840a3c6ae73bfbe8223f7e77fb59fa7d6786e4",
+    "certificate.json": "8f92b98c5425925d90ea6631530a5bfd65d7d1031088f79044f9dd430e7ca1ad",
+    "certificate.pdf": "03df905b14e08440b5f994575f94f4366dc571aabf14dc0da2d006b66568c0f8",
+    "certificate_signing_key.pub.pem": "ec39a48d301eb721c1fd83f33d74a601dcb01f1d9d83244522ce14183be9636f",
+    "dual_protocol_report.json": "d9aa0a6ae6ed6488302aa3c76c8bc4074bbabff27992a6f4692688de97dc8b0f",
+    "fig_goldwyer_depth_profile_Looma_1.png": "d40447fd92b9a6ee1bead7e42a971ea3c81d041d9f513e262886bbf60df3cb24",
+    "fig_goldwyer_depth_profile_Nicolay_1.png": "6840769907ed276b9942f8c73d08bf7bb0c2c5060c551e8a0d73d03cf6f2bddd",
+    "fig_goldwyer_depth_profile_Solanum_1.png": "78386572c2227e91b27b13e2160fb16fe936d41326d796485ef8dfe5c1dad60d",
+    "fig_goldwyer_depth_profile_Theia_1.png": "d467f2a14205baea16b394b6122ac175a9f8dd0cd888f8cfa6aff22d8451475a",
+    "fig_goldwyer_raw_preflight_qc.png": "fa21669a078d016f462e664a0206948c665853f863f8a5b09c1bce7d07306dea",
+    "fig_goldwyer_shap_global.png": "1c6c10273105d542ebb70fb6ab88b4db2b659c56eb5a479128a4b5c879429256",
+    "fig_goldwyer_shap_per_well.png": "e0c0a6325a94487e1092ea34bb5f0f842ee1548b8a5ce2b393035446384b6808",
+    "metrics.json": "dd0c2505572aaa32332003a9278d8faeab94e10790551e5e7d0df54180ac1835",
+    "raw_preflight_gate.json": "3219c9bafcddb4fef39ea08fec8a86070ae25f606690bf38d54770ee112f71ab",
+    "staging_manifest.json": "94a66b9ff10db3e43204c5ce0f553300e4e3432defa0685ef1b4fbed146e8a01",
+    "table_goldwyer_dual_protocol.tex": "d2a125f8fdf21f95754350fcdc4cb35c4115c93c1065e726264740bd67695685",
+    "table_goldwyer_per_well.tex": "94f60c300776cf1399dd6ec0eb7b73b56c6c7ca87fe50a2e0a00c0c5f9ed9cb9",
+    "table_goldwyer_raw_preflight.tex": "02d312a43eae419f7527d3529ec838e625558c6f6e1866afdc13130dde204d95",
+    "table_goldwyer_shap.tex": "2e507fe10a79978f68adb4e6564a53a0bdd82a6f7df1be81198e7741c29e85b2",
+    "table_goldwyer_staging.tex": "5663c3da60f3f27d33da50d5254103343b54ccfd7f41f607c2c31d491e3e8f2f"
+  }
+}

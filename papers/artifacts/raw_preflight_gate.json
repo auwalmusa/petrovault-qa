@@ -1,0 +1,1157 @@
+{
+  "run_label": "goldwyer_raw_preflight",
+  "experiment_id": "afa89ebc-f5cc-5788-9971-7dfa3dd2915d",
+  "blocked_code": "DATA_GRADE_BLOCKED",
+  "gates": {
+    "A": {
+      "experiment_id": "afa89ebc-f5cc-5788-9971-7dfa3dd2915d",
+      "evaluated_at": "2026-12-06T00:00:00Z",
+      "stage": "preflight",
+      "data_grade": "D",
+      "passed": false,
+      "checks": {
+        "leakage_firewall": {
+          "passed": true,
+          "leakage_pattern": "(?i)(toc|passey|lom|rx_eval|stdev|pyrolysis|s1|s2)",
+          "blocked_columns": [],
+          "predictor_columns_used": [
+            "GR",
+            "RHOB",
+            "NPHI",
+            "DT",
+            "LOG10_RES"
+          ],
+          "derived_features": [
+            "DELTA_LOG_R"
+          ],
+          "target_column": "MEASURED_TOC",
+          "curve_provenance": {
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/DT": {
+              "source_name": "DT",
+              "canonical_name": "DT",
+              "source_unit": "US/F",
+              "conversion": "none"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/GR": {
+              "source_name": "GR",
+              "canonical_name": "GR",
+              "source_unit": "API",
+              "conversion": "none"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/LOG10_RES": {
+              "source_name": "RESD",
+              "canonical_name": "LOG10_RES",
+              "source_unit": "OHMM",
+              "conversion": "log10(ohm.m)"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/MEASURED_TOC": {
+              "source_name": "MEASURED_TOC",
+              "canonical_name": "MEASURED_TOC",
+              "source_unit": "wt%",
+              "conversion": "none"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/NPHI": {
+              "source_name": "NPHI",
+              "canonical_name": "NPHI",
+              "source_unit": "V/V",
+              "conversion": "none"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/RHOB": {
+              "source_name": "RHOB",
+              "canonical_name": "RHOB",
+              "source_unit": "G/CC",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/DT": {
+              "source_name": "DT",
+              "canonical_name": "DT",
+              "source_unit": "us/ft",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/GR": {
+              "source_name": "GR",
+              "canonical_name": "GR",
+              "source_unit": "gapi",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/LOG10_RES": {
+              "source_name": "RESD",
+              "canonical_name": "LOG10_RES",
+              "source_unit": "ohmm",
+              "conversion": "log10(ohm.m)"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/MEASURED_TOC": {
+              "source_name": "MEASURED_TOC",
+              "canonical_name": "MEASURED_TOC",
+              "source_unit": "wt%",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/NPHI": {
+              "source_name": "NPHI",
+              "canonical_name": "NPHI",
+              "source_unit": "v/v",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/RHOB": {
+              "source_name": "RHOB",
+              "canonical_name": "RHOB",
+              "source_unit": "g/c3",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/DT": {
+              "source_name": "DT",
+              "canonical_name": "DT",
+              "source_unit": "us/ft",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/GR": {
+              "source_name": "GR",
+              "canonical_name": "GR",
+              "source_unit": "gapi",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/LOG10_RES": {
+              "source_name": "RESD",
+              "canonical_name": "LOG10_RES",
+              "source_unit": "ohmm",
+              "conversion": "log10(ohm.m)"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/MEASURED_TOC": {
+              "source_name": "MEASURED_TOC",
+              "canonical_name": "MEASURED_TOC",
+              "source_unit": "wt%",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/NPHI": {
+              "source_name": "NPHI",
+              "canonical_name": "NPHI",
+              "source_unit": "v/v",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/RHOB": {
+              "source_name": "RHOB",
+              "canonical_name": "RHOB",
+              "source_unit": "g/c3",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/DT": {
+              "source_name": "DT",
+              "canonical_name": "DT",
+              "source_unit": "us/ft",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/GR": {
+              "source_name": "GR",
+              "canonical_name": "GR",
+              "source_unit": "gapi",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/LOG10_RES": {
+              "source_name": "RESD",
+              "canonical_name": "LOG10_RES",
+              "source_unit": "ohmm",
+              "conversion": "log10(ohm.m)"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/MEASURED_TOC": {
+              "source_name": "MEASURED_TOC",
+              "canonical_name": "MEASURED_TOC",
+              "source_unit": "wt%",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/NPHI": {
+              "source_name": "NPHI",
+              "canonical_name": "NPHI",
+              "source_unit": "v/v",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/RHOB": {
+              "source_name": "RHOB",
+              "canonical_name": "RHOB",
+              "source_unit": "g/c3",
+              "conversion": "none"
+            }
+          },
+          "excluded_identifiers": [
+            "WELL_ID",
+            "DEPTH_M"
+          ],
+          "violations": []
+        },
+        "blind_well_integrity": {
+          "status": "not_applicable",
+          "passed": null,
+          "protocol": "A",
+          "evaluation_label": "within_well_interpolation",
+          "cv_strategy": "KFold",
+          "group_column": "physical_well_key",
+          "n_development_wells": 4,
+          "holdout_well_id": null,
+          "train_wells": [
+            "LOOMA1",
+            "W001277",
+            "W003894",
+            "W005872"
+          ],
+          "test_wells": [],
+          "fold_well_overlap": false,
+          "failure_codes": [],
+          "unfittable_folds": []
+        },
+        "physical_bounds": {
+          "passed": false,
+          "column_stats": {
+            "GR": {
+              "min_bound": 0.0,
+              "max_bound": 500.0,
+              "actual_min": 1.949,
+              "actual_max": 320.2023,
+              "out_of_bounds_count": 0,
+              "null_count": 5607,
+              "total_count": 89179,
+              "passed": true
+            },
+            "RHOB": {
+              "min_bound": 1.0,
+              "max_bound": 3.5,
+              "actual_min": 1.3251,
+              "actual_max": 3.068,
+              "out_of_bounds_count": 0,
+              "null_count": 23218,
+              "total_count": 89179,
+              "passed": true
+            },
+            "NPHI": {
+              "min_bound": -0.15,
+              "max_bound": 1.0,
+              "actual_min": -0.049,
+              "actual_max": 0.9754,
+              "out_of_bounds_count": 0,
+              "null_count": 28685,
+              "total_count": 89179,
+              "passed": true
+            },
+            "DT": {
+              "min_bound": 40.0,
+              "max_bound": 200.0,
+              "actual_min": 40.4846,
+              "actual_max": 199.9875,
+              "out_of_bounds_count": 61,
+              "null_count": 21526,
+              "total_count": 89179,
+              "passed": false
+            },
+            "LOG10_RES": {
+              "min_bound": -2.0,
+              "max_bound": 6.0,
+              "actual_min": -1.9625735020593764,
+              "actual_max": 3.2980449300589547,
+              "out_of_bounds_count": 9,
+              "null_count": 42445,
+              "total_count": 89179,
+              "passed": false
+            },
+            "MEASURED_TOC": {
+              "min_bound": 0.0,
+              "max_bound": 30.0,
+              "actual_min": 0.04,
+              "actual_max": 5.96,
+              "out_of_bounds_count": 0,
+              "null_count": 88891,
+              "total_count": 89179,
+              "passed": true
+            }
+          },
+          "wells_missing_target": []
+        },
+        "washout_analysis": {
+          "passed": false,
+          "total_intervals": 37,
+          "severe_intervals": 6,
+          "intervals": [
+            {
+              "well_id": "Looma-1",
+              "start_depth_m": 571.2968,
+              "end_depth_m": 574.548,
+              "max_caliper_in": 12.9609,
+              "bit_size_in": 8.5,
+              "severity": "severe"
+            },
+            {
+              "well_id": "Looma-1",
+              "start_depth_m": 581.1012,
+              "end_depth_m": 582.2188,
+              "max_caliper_in": 10.5312,
+              "bit_size_in": 8.5,
+              "severity": "minor"
+            },
+            {
+              "well_id": "Looma-1",
+              "start_depth_m": 582.6252,
+              "end_depth_m": 583.184,
+              "max_caliper_in": 10.1797,
+              "bit_size_in": 8.5,
+              "severity": "minor"
+            },
+            {
+              "well_id": "Looma-1",
+              "start_depth_m": 583.5396,
+              "end_depth_m": 584.3016,
+              "max_caliper_in": 10.6719,
+              "bit_size_in": 8.5,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 854.8116,
+              "end_depth_m": 941.3748,
+              "max_caliper_in": 23.7555,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 951.1284,
+              "end_depth_m": 964.3872,
+              "max_caliper_in": 18.1438,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 996.3912,
+              "end_depth_m": 1002.03,
+              "max_caliper_in": 14.1769,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1003.2492,
+              "end_depth_m": 1004.7732,
+              "max_caliper_in": 13.8221,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1009.8024,
+              "end_depth_m": 1015.746,
+              "max_caliper_in": 14.0873,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1029.462,
+              "end_depth_m": 1030.0716,
+              "max_caliper_in": 13.514,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1030.3764,
+              "end_depth_m": 1034.9484,
+              "max_caliper_in": 13.5749,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1545.7932,
+              "end_depth_m": 1559.6616,
+              "max_caliper_in": 18.5953,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1560.1188,
+              "end_depth_m": 1560.7284,
+              "max_caliper_in": 14.3381,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1561.4904,
+              "end_depth_m": 1564.386,
+              "max_caliper_in": 16.6602,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1564.6908,
+              "end_depth_m": 1565.91,
+              "max_caliper_in": 14.8828,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1577.7972,
+              "end_depth_m": 1579.626,
+              "max_caliper_in": 14.8757,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1584.198,
+              "end_depth_m": 1584.8076,
+              "max_caliper_in": 14.847,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1587.0936,
+              "end_depth_m": 1588.77,
+              "max_caliper_in": 16.4166,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1590.1416,
+              "end_depth_m": 1591.2084,
+              "max_caliper_in": 14.6822,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1593.9516,
+              "end_depth_m": 1595.3232,
+              "max_caliper_in": 15.363,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1595.7804,
+              "end_depth_m": 1851.5076,
+              "max_caliper_in": 19.226,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1851.9648,
+              "end_depth_m": 1853.946,
+              "max_caliper_in": 14.2808,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1854.5556,
+              "end_depth_m": 1860.804,
+              "max_caliper_in": 15.0763,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1861.1088,
+              "end_depth_m": 1889.3028,
+              "max_caliper_in": 15.8144,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1889.6076,
+              "end_depth_m": 1890.2172,
+              "max_caliper_in": 14.6284,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1890.522,
+              "end_depth_m": 1893.57,
+              "max_caliper_in": 15.7894,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1894.9416,
+              "end_depth_m": 1895.5512,
+              "max_caliper_in": 14.6498,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1896.0084,
+              "end_depth_m": 2095.9572,
+              "max_caliper_in": 17.5848,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2096.262,
+              "end_depth_m": 2097.1764,
+              "max_caliper_in": 14.9402,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2099.31,
+              "end_depth_m": 2100.5292,
+              "max_caliper_in": 16.2087,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2100.834,
+              "end_depth_m": 2536.5456,
+              "max_caliper_in": 23.8199,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2538.6792,
+              "end_depth_m": 2539.4412,
+              "max_caliper_in": 15.0692,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2540.8128,
+              "end_depth_m": 2541.7272,
+              "max_caliper_in": 17.3411,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2552.3952,
+              "end_depth_m": 2553.0048,
+              "max_caliper_in": 14.3238,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2558.4912,
+              "end_depth_m": 2560.32,
+              "max_caliper_in": 14.675,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2560.6248,
+              "end_depth_m": 2567.6352,
+              "max_caliper_in": 18.8245,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2567.94,
+              "end_depth_m": 2574.4932,
+              "max_caliper_in": 17.2085,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            }
+          ],
+          "affected_depth_fraction": 0.08225030556521154
+        },
+        "covariate_drift": {
+          "passed": true,
+          "reference_distribution": "LOOMA1,W001277,W003894,W005872",
+          "drift_flags": [],
+          "holdout_missing_features": []
+        }
+      },
+      "blocking_codes": [
+        "DATA_GRADE_BLOCKED"
+      ]
+    },
+    "B": {
+      "experiment_id": "afa89ebc-f5cc-5788-9971-7dfa3dd2915d",
+      "evaluated_at": "2026-12-06T00:00:00Z",
+      "stage": "preflight",
+      "data_grade": "D",
+      "passed": false,
+      "checks": {
+        "leakage_firewall": {
+          "passed": true,
+          "leakage_pattern": "(?i)(toc|passey|lom|rx_eval|stdev|pyrolysis|s1|s2)",
+          "blocked_columns": [],
+          "predictor_columns_used": [
+            "GR",
+            "RHOB",
+            "NPHI",
+            "DT",
+            "LOG10_RES"
+          ],
+          "derived_features": [
+            "DELTA_LOG_R"
+          ],
+          "target_column": "MEASURED_TOC",
+          "curve_provenance": {
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/DT": {
+              "source_name": "DT",
+              "canonical_name": "DT",
+              "source_unit": "US/F",
+              "conversion": "none"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/GR": {
+              "source_name": "GR",
+              "canonical_name": "GR",
+              "source_unit": "API",
+              "conversion": "none"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/LOG10_RES": {
+              "source_name": "RESD",
+              "canonical_name": "LOG10_RES",
+              "source_unit": "OHMM",
+              "conversion": "log10(ohm.m)"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/MEASURED_TOC": {
+              "source_name": "MEASURED_TOC",
+              "canonical_name": "MEASURED_TOC",
+              "source_unit": "wt%",
+              "conversion": "none"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/NPHI": {
+              "source_name": "NPHI",
+              "canonical_name": "NPHI",
+              "source_unit": "V/V",
+              "conversion": "none"
+            },
+            "Looma-1@a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c/RHOB": {
+              "source_name": "RHOB",
+              "canonical_name": "RHOB",
+              "source_unit": "G/CC",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/DT": {
+              "source_name": "DT",
+              "canonical_name": "DT",
+              "source_unit": "us/ft",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/GR": {
+              "source_name": "GR",
+              "canonical_name": "GR",
+              "source_unit": "gapi",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/LOG10_RES": {
+              "source_name": "RESD",
+              "canonical_name": "LOG10_RES",
+              "source_unit": "ohmm",
+              "conversion": "log10(ohm.m)"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/MEASURED_TOC": {
+              "source_name": "MEASURED_TOC",
+              "canonical_name": "MEASURED_TOC",
+              "source_unit": "wt%",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/NPHI": {
+              "source_name": "NPHI",
+              "canonical_name": "NPHI",
+              "source_unit": "v/v",
+              "conversion": "none"
+            },
+            "W001277@e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040/RHOB": {
+              "source_name": "RHOB",
+              "canonical_name": "RHOB",
+              "source_unit": "g/c3",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/DT": {
+              "source_name": "DT",
+              "canonical_name": "DT",
+              "source_unit": "us/ft",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/GR": {
+              "source_name": "GR",
+              "canonical_name": "GR",
+              "source_unit": "gapi",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/LOG10_RES": {
+              "source_name": "RESD",
+              "canonical_name": "LOG10_RES",
+              "source_unit": "ohmm",
+              "conversion": "log10(ohm.m)"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/MEASURED_TOC": {
+              "source_name": "MEASURED_TOC",
+              "canonical_name": "MEASURED_TOC",
+              "source_unit": "wt%",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/NPHI": {
+              "source_name": "NPHI",
+              "canonical_name": "NPHI",
+              "source_unit": "v/v",
+              "conversion": "none"
+            },
+            "W003894@e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75/RHOB": {
+              "source_name": "RHOB",
+              "canonical_name": "RHOB",
+              "source_unit": "g/c3",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/DT": {
+              "source_name": "DT",
+              "canonical_name": "DT",
+              "source_unit": "us/ft",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/GR": {
+              "source_name": "GR",
+              "canonical_name": "GR",
+              "source_unit": "gapi",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/LOG10_RES": {
+              "source_name": "RESD",
+              "canonical_name": "LOG10_RES",
+              "source_unit": "ohmm",
+              "conversion": "log10(ohm.m)"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/MEASURED_TOC": {
+              "source_name": "MEASURED_TOC",
+              "canonical_name": "MEASURED_TOC",
+              "source_unit": "wt%",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/NPHI": {
+              "source_name": "NPHI",
+              "canonical_name": "NPHI",
+              "source_unit": "v/v",
+              "conversion": "none"
+            },
+            "W005872@eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b/RHOB": {
+              "source_name": "RHOB",
+              "canonical_name": "RHOB",
+              "source_unit": "g/c3",
+              "conversion": "none"
+            }
+          },
+          "excluded_identifiers": [
+            "WELL_ID",
+            "DEPTH_M"
+          ],
+          "violations": []
+        },
+        "blind_well_integrity": {
+          "status": "passed",
+          "passed": true,
+          "protocol": "B",
+          "evaluation_label": "blind_well",
+          "cv_strategy": "LeaveOneGroupOut",
+          "group_column": "physical_well_key",
+          "n_development_wells": 4,
+          "holdout_well_id": null,
+          "train_wells": [
+            "LOOMA1",
+            "W001277",
+            "W003894",
+            "W005872"
+          ],
+          "test_wells": [],
+          "fold_well_overlap": false,
+          "failure_codes": [],
+          "unfittable_folds": []
+        },
+        "physical_bounds": {
+          "passed": false,
+          "column_stats": {
+            "GR": {
+              "min_bound": 0.0,
+              "max_bound": 500.0,
+              "actual_min": 1.949,
+              "actual_max": 320.2023,
+              "out_of_bounds_count": 0,
+              "null_count": 5607,
+              "total_count": 89179,
+              "passed": true
+            },
+            "RHOB": {
+              "min_bound": 1.0,
+              "max_bound": 3.5,
+              "actual_min": 1.3251,
+              "actual_max": 3.068,
+              "out_of_bounds_count": 0,
+              "null_count": 23218,
+              "total_count": 89179,
+              "passed": true
+            },
+            "NPHI": {
+              "min_bound": -0.15,
+              "max_bound": 1.0,
+              "actual_min": -0.049,
+              "actual_max": 0.9754,
+              "out_of_bounds_count": 0,
+              "null_count": 28685,
+              "total_count": 89179,
+              "passed": true
+            },
+            "DT": {
+              "min_bound": 40.0,
+              "max_bound": 200.0,
+              "actual_min": 40.4846,
+              "actual_max": 199.9875,
+              "out_of_bounds_count": 61,
+              "null_count": 21526,
+              "total_count": 89179,
+              "passed": false
+            },
+            "LOG10_RES": {
+              "min_bound": -2.0,
+              "max_bound": 6.0,
+              "actual_min": -1.9625735020593764,
+              "actual_max": 3.2980449300589547,
+              "out_of_bounds_count": 9,
+              "null_count": 42445,
+              "total_count": 89179,
+              "passed": false
+            },
+            "MEASURED_TOC": {
+              "min_bound": 0.0,
+              "max_bound": 30.0,
+              "actual_min": 0.04,
+              "actual_max": 5.96,
+              "out_of_bounds_count": 0,
+              "null_count": 88891,
+              "total_count": 89179,
+              "passed": true
+            }
+          },
+          "wells_missing_target": []
+        },
+        "washout_analysis": {
+          "passed": false,
+          "total_intervals": 37,
+          "severe_intervals": 6,
+          "intervals": [
+            {
+              "well_id": "Looma-1",
+              "start_depth_m": 571.2968,
+              "end_depth_m": 574.548,
+              "max_caliper_in": 12.9609,
+              "bit_size_in": 8.5,
+              "severity": "severe"
+            },
+            {
+              "well_id": "Looma-1",
+              "start_depth_m": 581.1012,
+              "end_depth_m": 582.2188,
+              "max_caliper_in": 10.5312,
+              "bit_size_in": 8.5,
+              "severity": "minor"
+            },
+            {
+              "well_id": "Looma-1",
+              "start_depth_m": 582.6252,
+              "end_depth_m": 583.184,
+              "max_caliper_in": 10.1797,
+              "bit_size_in": 8.5,
+              "severity": "minor"
+            },
+            {
+              "well_id": "Looma-1",
+              "start_depth_m": 583.5396,
+              "end_depth_m": 584.3016,
+              "max_caliper_in": 10.6719,
+              "bit_size_in": 8.5,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 854.8116,
+              "end_depth_m": 941.3748,
+              "max_caliper_in": 23.7555,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 951.1284,
+              "end_depth_m": 964.3872,
+              "max_caliper_in": 18.1438,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 996.3912,
+              "end_depth_m": 1002.03,
+              "max_caliper_in": 14.1769,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1003.2492,
+              "end_depth_m": 1004.7732,
+              "max_caliper_in": 13.8221,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1009.8024,
+              "end_depth_m": 1015.746,
+              "max_caliper_in": 14.0873,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1029.462,
+              "end_depth_m": 1030.0716,
+              "max_caliper_in": 13.514,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1030.3764,
+              "end_depth_m": 1034.9484,
+              "max_caliper_in": 13.5749,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1545.7932,
+              "end_depth_m": 1559.6616,
+              "max_caliper_in": 18.5953,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1560.1188,
+              "end_depth_m": 1560.7284,
+              "max_caliper_in": 14.3381,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1561.4904,
+              "end_depth_m": 1564.386,
+              "max_caliper_in": 16.6602,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1564.6908,
+              "end_depth_m": 1565.91,
+              "max_caliper_in": 14.8828,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1577.7972,
+              "end_depth_m": 1579.626,
+              "max_caliper_in": 14.8757,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1584.198,
+              "end_depth_m": 1584.8076,
+              "max_caliper_in": 14.847,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1587.0936,
+              "end_depth_m": 1588.77,
+              "max_caliper_in": 16.4166,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1590.1416,
+              "end_depth_m": 1591.2084,
+              "max_caliper_in": 14.6822,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1593.9516,
+              "end_depth_m": 1595.3232,
+              "max_caliper_in": 15.363,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1595.7804,
+              "end_depth_m": 1851.5076,
+              "max_caliper_in": 19.226,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1851.9648,
+              "end_depth_m": 1853.946,
+              "max_caliper_in": 14.2808,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1854.5556,
+              "end_depth_m": 1860.804,
+              "max_caliper_in": 15.0763,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1861.1088,
+              "end_depth_m": 1889.3028,
+              "max_caliper_in": 15.8144,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1889.6076,
+              "end_depth_m": 1890.2172,
+              "max_caliper_in": 14.6284,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1890.522,
+              "end_depth_m": 1893.57,
+              "max_caliper_in": 15.7894,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1894.9416,
+              "end_depth_m": 1895.5512,
+              "max_caliper_in": 14.6498,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 1896.0084,
+              "end_depth_m": 2095.9572,
+              "max_caliper_in": 17.5848,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2096.262,
+              "end_depth_m": 2097.1764,
+              "max_caliper_in": 14.9402,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2099.31,
+              "end_depth_m": 2100.5292,
+              "max_caliper_in": 16.2087,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2100.834,
+              "end_depth_m": 2536.5456,
+              "max_caliper_in": 23.8199,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2538.6792,
+              "end_depth_m": 2539.4412,
+              "max_caliper_in": 15.0692,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2540.8128,
+              "end_depth_m": 2541.7272,
+              "max_caliper_in": 17.3411,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2552.3952,
+              "end_depth_m": 2553.0048,
+              "max_caliper_in": 14.3238,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2558.4912,
+              "end_depth_m": 2560.32,
+              "max_caliper_in": 14.675,
+              "bit_size_in": 12.25,
+              "severity": "minor"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2560.6248,
+              "end_depth_m": 2567.6352,
+              "max_caliper_in": 18.8245,
+              "bit_size_in": 12.25,
+              "severity": "severe"
+            },
+            {
+              "well_id": "W003894",
+              "start_depth_m": 2567.94,
+              "end_depth_m": 2574.4932,
+              "max_caliper_in": 17.2085,
+              "bit_size_in": 12.25,
+              "severity": "moderate"
+            }
+          ],
+          "affected_depth_fraction": 0.08225030556521154
+        },
+        "covariate_drift": {
+          "passed": true,
+          "reference_distribution": "LOOMA1,W001277,W003894,W005872",
+          "drift_flags": [],
+          "holdout_missing_features": []
+        }
+      },
+      "blocking_codes": [
+        "DATA_GRADE_BLOCKED"
+      ]
+    }
+  }
+}

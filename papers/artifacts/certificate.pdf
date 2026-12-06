@@ -1,0 +1,217 @@
+%PDF-1.3
+%“Œ‹ž ReportLab Generated PDF document (opensource)
+1 0 obj
+<<
+/F1 2 0 R /F2 3 0 R
+>>
+endobj
+2 0 obj
+<<
+/BaseFont /Helvetica /Encoding /WinAnsiEncoding /Name /F1 /Subtype /Type1 /Type /Font
+>>
+endobj
+3 0 obj
+<<
+/BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding /Name /F2 /Subtype /Type1 /Type /Font
+>>
+endobj
+4 0 obj
+<<
+/Contents 9 0 R /MediaBox [ 0 0 595.2756 841.8898 ] /Parent 8 0 R /Resources <<
+/Font 1 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>> /Rotate 0 /Trans <<
+
+>> 
+  /Type /Page
+>>
+endobj
+5 0 obj
+<<
+/Contents 10 0 R /MediaBox [ 0 0 595.2756 841.8898 ] /Parent 8 0 R /Resources <<
+/Font 1 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>> /Rotate 0 /Trans <<
+
+>> 
+  /Type /Page
+>>
+endobj
+6 0 obj
+<<
+/PageMode /UseNone /Pages 8 0 R /Type /Catalog
+>>
+endobj
+7 0 obj
+<<
+/Author (PetroVault-QA) /CreationDate (D:20000101000000+00'00') /Creator (anonymous) /Keywords () /ModDate (D:20000101000000+00'00') /Producer (ReportLab PDF Library - \(opensource\)) 
+  /Subject (unspecified) /Title (PetroVault-QA Assurance Certificate) /Trapped /False
+>>
+endobj
+8 0 obj
+<<
+/Count 2 /Kids [ 4 0 R 5 0 R ] /Type /Pages
+>>
+endobj
+9 0 obj
+<<
+/Length 6563
+>>
+stream
+1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET
+BT /F2 15 Tf 18 TL ET
+BT 1 0 0 1 48 793.8898 Tm (PetroVault-QA Assurance Certificate) Tj T* ET
+BT /F2 11 Tf 13.2 TL ET
+BT 1 0 0 1 48 770.8898 Tm (Experiment) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 757.8898 Tm (Experiment id: 47456784-d6e9-557d-acad-6d8209b5d5bd) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 744.8898 Tm (Name: goldwyer_qc_remediated) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 731.8898 Tm (Issued at: 2026-12-06T00:00:00.000000Z) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 718.8898 Tm (Input manifest SHA-256: 6fb6795bcd3d5ec86c13ac3e9169f3b18e4b644ec755f36b7ab0fd9e19c2824a) Tj T* ET
+BT /F2 11 Tf 13.2 TL ET
+BT 1 0 0 1 48 701.8898 Tm (Protocol) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 688.8898 Tm (Protocol B - blind-well LeaveOneGroupOut cross-validation) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 675.8898 Tm (Evaluation label: blind_well) Tj T* ET
+BT /F2 11 Tf 13.2 TL ET
+BT 1 0 0 1 48 658.8898 Tm (Model configuration) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 645.8898 Tm (Model: LightGBM \(seed 42\)) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 632.8898 Tm (Predictors: GR, RHOB, NPHI, DT, LOG10_RES) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 619.8898 Tm (Hyperparameters: {'learning_rate': 0.05, 'max_depth': 6, 'n_estimators': 500, 'num_leaves': 31}) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 606.8898 Tm (Data grade: C) Tj T* ET
+BT /F2 11 Tf 13.2 TL ET
+BT 1 0 0 1 48 589.8898 Tm (Input staging and QC remediation) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 576.8898 Tm (Run label: goldwyer_qc_remediated) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 563.8898 Tm (Staging manifest SHA-256: 6fb6795bcd3d5ec86c13ac3e9169f3b18e4b644ec755f36b7ab0fd9e19c2824a) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 550.8898 Tm (Rule: rows with DEPTH <= 0 m dropped \(both runs\)) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 537.8898 Tm (Rule: Looma_1 GR resolved to source curve GR; CGR, SGR and secondary DEPT not staged) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 524.8898 Tm (Rule: Rock-Eval TOC depth-matched \(midpoint, nearest log row within 0.5 m, GR plus one other) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 511.8898 Tm (    predictor finite\)) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 498.8898 Tm (Rule: predictor/target values outside SPEC 2.2 bounds NaN-masked \(QC run only\)) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 485.8898 Tm (Rule: rows with CALI/BS >= 1.5 \(SPEC 2.5 severe\) dropped \(QC run only\)) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 472.8898 Tm (Theia_1: raw rows=10768 surface dropped=1 severe-washout dropped=11 staged rows=10756 masked) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 459.8898 Tm (    values [GR=0, RHOB=0, NPHI=0, DT=0, RESD=0, MEASURED_TOC=0] \(total 0\) TOC staged=109 staged) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 446.8898 Tm (    sha256=074df5fcccfb938a6149d42449c4167f1ad08156e3d6a6bb09a7e587e6c00515) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 433.8898 Tm (Looma_1: raw rows=49911 surface dropped=0 severe-washout dropped=2 staged rows=49909 masked) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 420.8898 Tm (    values [GR=0, RHOB=0, NPHI=0, DT=0, RESD=0, MEASURED_TOC=0] \(total 0\) TOC staged=14 staged) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 407.8898 Tm (    sha256=7336bf636d7e48b7116c18738be7794535241c46e01488b22fda794a86a5ba80) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 394.8898 Tm (Nicolay_1: raw rows=23048 surface dropped=1 severe-washout dropped=407 staged rows=22640 masked) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 381.8898 Tm (    values [GR=0, RHOB=0, NPHI=0, DT=4, RESD=0, MEASURED_TOC=0] \(total 4\) TOC staged=83 staged) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 368.8898 Tm (    sha256=ff8f575578fbcefc0149334b8b08050ca97ae1eb1cdba6969cfd155a70e9446c) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 355.8898 Tm (Solanum_1: raw rows=5455 surface dropped=1 severe-washout dropped=0 staged rows=5454 masked) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 342.8898 Tm (    values [GR=0, RHOB=0, NPHI=0, DT=57, RESD=9, MEASURED_TOC=0] \(total 66\) TOC staged=82) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 329.8898 Tm (    staged sha256=9776718d5ec3c3cf06c17d048053518477b51bb8107ea1a6afe6e860265d81b0) Tj T* ET
+BT /F2 11 Tf 13.2 TL ET
+BT 1 0 0 1 48 312.8898 Tm (Performance and conformal coverage \(alpha = 0.10\)) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 299.8898 Tm (Pooled out-of-fold: n=288 RMSE=1.33095 MAE=0.914791 R2=-0.433994) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 286.8898 Tm (    90% conformal coverage=0.770833 \(222/288\), MPIW=3.9853) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 273.8898 Tm (Well [Looma-1]: n=14 RMSE=0.867206 MAE=0.693055 R2=-1.6347) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 260.8898 Tm (    90% conformal coverage=1 \(14/14\), MPIW=5.16061) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 247.8898 Tm (Well [W001277]: n=82 RMSE=0.73633 MAE=0.556023 R2=-1.30037) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 234.8898 Tm (    90% conformal coverage=1 \(82/82\), MPIW=5.5601) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 221.8898 Tm (Well [W003894]: n=83 RMSE=0.66922 MAE=0.544894 R2=-3.17796) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 208.8898 Tm (    90% conformal coverage=1 \(83/83\), MPIW=5.62194) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 195.8898 Tm (Well [W005872]: n=109 RMSE=1.95831 MAE=1.49484 R2=-1.09656) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 182.8898 Tm (    90% conformal coverage=0.394495 \(43/109\), MPIW=1.40338) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 169.8898 Tm (Reserved holdout: not evaluated) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 156.8898 Tm (90% is nominal marginal coverage; depth samples within a well are correlated, so empirical) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 143.8898 Tm (    coverage is not an independent-sample guarantee.) Tj T* ET
+BT /F2 11 Tf 13.2 TL ET
+BT 1 0 0 1 48 126.8898 Tm (Audit hash chain) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 113.8898 Tm (Chain valid: True) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 100.8898 Tm (Chain length: 14) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 87.88976 Tm (Anchored checkpoint: sequence 13 record_hash) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 74.88976 Tm (    ac0af4f91b4fc9b7e3aba68a24979da6e690c1462bec644c9d05af371aa67d73) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 61.88976 Tm (WORM anchor version: 3edc35f95c058a56baad6d1deac95d1a) Tj T* ET
+ 
+endstream
+endobj
+10 0 obj
+<<
+/Length 539
+>>
+stream
+1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET
+BT /F2 11 Tf 13.2 TL ET
+BT 1 0 0 1 48 793.8898 Tm (Signature) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 780.8898 Tm (Algorithm: Ed25519) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 767.8898 Tm (Signing key id: goldwyer-benchmark-5621e6c359385db7) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 754.8898 Tm (Signature \(base64\):) Tj T* ET
+BT /F1 9 Tf 10.8 TL ET
+BT 1 0 0 1 48 741.8898 Tm (    0FveTQb+IcJb+zVtf4N1dBllbTXJj8EQNqtSx7+nff71u9hlx2blg8Yh8OfJ9tZpNRIZN7OGg5lp9fymV+VlBQ==) Tj T* ET
+ 
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000061 00000 n 
+0000000102 00000 n 
+0000000209 00000 n 
+0000000321 00000 n 
+0000000524 00000 n 
+0000000728 00000 n 
+0000000796 00000 n 
+0000001088 00000 n 
+0000001153 00000 n 
+0000007767 00000 n 
+trailer
+<<
+/ID 
+[<a02e9a1cbdf87317aeceed0239d22cf0><a02e9a1cbdf87317aeceed0239d22cf0>]
+% ReportLab generated PDF document -- digest (opensource)
+
+/Info 7 0 R
+/Root 6 0 R
+/Size 11
+>>
+startxref
+8357
+%%EOF

@@ -1,0 +1,242 @@
+{
+  "experiment_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+  "experiment_name": "goldwyer_qc_remediated",
+  "issued_at": "2026-12-06T00:00:00.000000Z",
+  "protocol": "B",
+  "model_type": "LightGBM",
+  "random_seed": 42,
+  "evaluation_label": "blind_well",
+  "data_grade": "C",
+  "predictor_columns": [
+    "GR",
+    "RHOB",
+    "NPHI",
+    "DT",
+    "LOG10_RES"
+  ],
+  "hyperparameters": {
+    "learning_rate": 0.05,
+    "max_depth": 6,
+    "n_estimators": 500,
+    "num_leaves": 31
+  },
+  "input_manifest_sha256": "6fb6795bcd3d5ec86c13ac3e9169f3b18e4b644ec755f36b7ab0fd9e19c2824a",
+  "metrics": {
+    "pooled_oof": {
+      "well_id": null,
+      "physical_well_key": null,
+      "member_well_ids": [],
+      "n_samples": 288,
+      "n_wells": 4,
+      "rmse": 1.3309489060083424,
+      "mae": 0.9147914776777724,
+      "r2": {
+        "value": -0.43399398119028265,
+        "reason": null,
+        "n_samples": 288
+      },
+      "coverage_90": 0.7708333333333334,
+      "coverage_hit_count": 222,
+      "mpiw_90": 3.9852998995558866
+    },
+    "per_well": [
+      {
+        "well_id": "Looma-1",
+        "physical_well_key": "LOOMA1",
+        "member_well_ids": [
+          "Looma-1"
+        ],
+        "n_samples": 14,
+        "n_wells": 1,
+        "rmse": 0.8672063830744217,
+        "mae": 0.6930554848107215,
+        "r2": {
+          "value": -1.6347047961538617,
+          "reason": null,
+          "n_samples": 14
+        },
+        "coverage_90": 1.0,
+        "coverage_hit_count": 14,
+        "mpiw_90": 5.160612221326247
+      },
+      {
+        "well_id": "W001277",
+        "physical_well_key": "W001277",
+        "member_well_ids": [
+          "W001277"
+        ],
+        "n_samples": 82,
+        "n_wells": 1,
+        "rmse": 0.7363297187966056,
+        "mae": 0.5560228835669014,
+        "r2": {
+          "value": -1.3003723340136348,
+          "reason": null,
+          "n_samples": 82
+        },
+        "coverage_90": 1.0,
+        "coverage_hit_count": 82,
+        "mpiw_90": 5.5601038963338345
+      },
+      {
+        "well_id": "W003894",
+        "physical_well_key": "W003894",
+        "member_well_ids": [
+          "W003894"
+        ],
+        "n_samples": 83,
+        "n_wells": 1,
+        "rmse": 0.6692198968164635,
+        "mae": 0.5448939042053456,
+        "r2": {
+          "value": -3.1779588700895056,
+          "reason": null,
+          "n_samples": 83
+        },
+        "coverage_90": 1.0,
+        "coverage_hit_count": 83,
+        "mpiw_90": 5.62193738929293
+      },
+      {
+        "well_id": "W005872",
+        "physical_well_key": "W005872",
+        "member_well_ids": [
+          "W005872"
+        ],
+        "n_samples": 109,
+        "n_wells": 1,
+        "rmse": 1.9583059374288998,
+        "mae": 1.4948357640579701,
+        "r2": {
+          "value": -1.0965558268783235,
+          "reason": null,
+          "n_samples": 109
+        },
+        "coverage_90": 0.3944954128440367,
+        "coverage_hit_count": 43,
+        "mpiw_90": 1.403380524429728
+      }
+    ],
+    "holdout": null,
+    "coverage_note": "90% is nominal marginal coverage; depth samples within a well are correlated, so empirical coverage is not an independent-sample guarantee."
+  },
+  "input_staging": {
+    "run_label": "goldwyer_qc_remediated",
+    "staging_manifest_sha256": "6fb6795bcd3d5ec86c13ac3e9169f3b18e4b644ec755f36b7ab0fd9e19c2824a",
+    "rules": [
+      "rows with DEPTH <= 0 m dropped (both runs)",
+      "Looma_1 GR resolved to source curve GR; CGR, SGR and secondary DEPT not staged",
+      "Rock-Eval TOC depth-matched (midpoint, nearest log row within 0.5 m, GR plus one other predictor finite)",
+      "predictor/target values outside SPEC 2.2 bounds NaN-masked (QC run only)",
+      "rows with CALI/BS >= 1.5 (SPEC 2.5 severe) dropped (QC run only)"
+    ],
+    "wells": [
+      {
+        "well": "Theia_1",
+        "staged_sha256": "074df5fcccfb938a6149d42449c4167f1ad08156e3d6a6bb09a7e587e6c00515",
+        "raw_rows": 10768,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 11,
+        "staged_rows": 10756,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 0,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 109,
+        "toc_finite": 109,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 0,
+        "toc_merged": 0,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 109,
+        "masked_total": 0
+      },
+      {
+        "well": "Looma_1",
+        "staged_sha256": "7336bf636d7e48b7116c18738be7794535241c46e01488b22fda794a86a5ba80",
+        "raw_rows": 49911,
+        "surface_rows_dropped": 0,
+        "severe_washout_rows_dropped": 2,
+        "staged_rows": 49909,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 0,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 14,
+        "toc_finite": 14,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 0,
+        "toc_merged": 0,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 14,
+        "masked_total": 0
+      },
+      {
+        "well": "Nicolay_1",
+        "staged_sha256": "ff8f575578fbcefc0149334b8b08050ca97ae1eb1cdba6969cfd155a70e9446c",
+        "raw_rows": 23048,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 407,
+        "staged_rows": 22640,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 4,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 91,
+        "toc_finite": 91,
+        "toc_out_of_log_range": 2,
+        "toc_no_log_support": 3,
+        "toc_merged": 3,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 83,
+        "masked_total": 4
+      },
+      {
+        "well": "Solanum_1",
+        "staged_sha256": "9776718d5ec3c3cf06c17d048053518477b51bb8107ea1a6afe6e860265d81b0",
+        "raw_rows": 5455,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 0,
+        "staged_rows": 5454,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 57,
+          "RESD": 9,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 102,
+        "toc_finite": 102,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 1,
+        "toc_merged": 19,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 82,
+        "masked_total": 66
+      }
+    ]
+  },
+  "audit_chain_valid": true,
+  "audit_chain_length": 14,
+  "anchored_checkpoint": {
+    "sequence": 13,
+    "record_hash": "ac0af4f91b4fc9b7e3aba68a24979da6e690c1462bec644c9d05af371aa67d73",
+    "anchor_version_id": "3edc35f95c058a56baad6d1deac95d1a"
+  },
+  "signature_algorithm": "Ed25519",
+  "signing_key_id": "goldwyer-benchmark-5621e6c359385db7",
+  "signature": "0FveTQb+IcJb+zVtf4N1dBllbTXJj8EQNqtSx7+nff71u9hlx2blg8Yh8OfJ9tZpNRIZN7OGg5lp9fymV+VlBQ=="
+}

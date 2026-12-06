@@ -1,0 +1,278 @@
+{
+  "pack": "field_packs/goldwyer_benchmark",
+  "rules": [
+    "rows with DEPTH <= 0 m dropped (both runs)",
+    "Looma_1 GR resolved to source curve GR; CGR, SGR and secondary DEPT not staged",
+    "Rock-Eval TOC depth-matched (midpoint, nearest log row within 0.5 m, GR plus one other predictor finite)",
+    "predictor/target values outside SPEC 2.2 bounds NaN-masked (QC run only)",
+    "rows with CALI/BS >= 1.5 (SPEC 2.5 severe) dropped (QC run only)"
+  ],
+  "goldwyer_raw_preflight": [
+    {
+      "well": "Theia_1",
+      "mode": "raw",
+      "staged_sha256": "eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b",
+      "bit_size_in": 3.98,
+      "bit_size_source": "BS curve mode",
+      "raw_sha256": {
+        "las": "c45c8b22413e9a7f51929a7e548088805b43b3b48b52835dc22284f960d3ac61",
+        "rock_eval": "4085a58857f2a86f4f7cd54962efc67b1ccb694f3adbcc70c71cdb4dee646b6c"
+      },
+      "counts": {
+        "raw_rows": 10768,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 0,
+        "staged_rows": 10767,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 0,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 109,
+        "toc_finite": 109,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 0,
+        "toc_merged": 0,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 109,
+        "masked_total": 0
+      }
+    },
+    {
+      "well": "Looma_1",
+      "mode": "raw",
+      "staged_sha256": "a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c",
+      "bit_size_in": 8.5,
+      "bit_size_source": "loader default (no BS curve)",
+      "raw_sha256": {
+        "las": "b818125335f89e7d8a194158a6592f7b3e6753f1a24a7924a996de4142e895f2",
+        "rock_eval": "78b2150f06013d5f51ce856e5262264de7d02b6e11172c2887a43ab41bc8e746"
+      },
+      "counts": {
+        "raw_rows": 49911,
+        "surface_rows_dropped": 0,
+        "severe_washout_rows_dropped": 0,
+        "staged_rows": 49911,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 0,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 14,
+        "toc_finite": 14,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 0,
+        "toc_merged": 0,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 14,
+        "masked_total": 0
+      }
+    },
+    {
+      "well": "Nicolay_1",
+      "mode": "raw",
+      "staged_sha256": "e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75",
+      "bit_size_in": 12.25,
+      "bit_size_source": "BS curve mode",
+      "raw_sha256": {
+        "las": "079e8d3740c7eedff23b1429afb3a9327d87c311e20c74296301c43c1dfcdb37",
+        "rock_eval": "fea5bf5c9b16a831152ed9ad51f0584194246d33dbf0ddfa4acaf9b3f061cf68"
+      },
+      "counts": {
+        "raw_rows": 23048,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 0,
+        "staged_rows": 23047,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 0,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 91,
+        "toc_finite": 91,
+        "toc_out_of_log_range": 2,
+        "toc_no_log_support": 3,
+        "toc_merged": 3,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 83,
+        "masked_total": 0
+      }
+    },
+    {
+      "well": "Solanum_1",
+      "mode": "raw",
+      "staged_sha256": "e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040",
+      "bit_size_in": 2.9921,
+      "bit_size_source": "BS curve mode",
+      "raw_sha256": {
+        "las": "816261e375112bd694efac7da8ef61c4936e2d5c27ca8927f494768279a1d7f4",
+        "rock_eval": "02b2ed632b98dcb33281df6c11c5feb47e1340e18eb45546007ef9d543800cae"
+      },
+      "counts": {
+        "raw_rows": 5455,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 0,
+        "staged_rows": 5454,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 0,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 102,
+        "toc_finite": 102,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 1,
+        "toc_merged": 19,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 82,
+        "masked_total": 0
+      }
+    }
+  ],
+  "goldwyer_qc_remediated": [
+    {
+      "well": "Theia_1",
+      "mode": "qc",
+      "staged_sha256": "074df5fcccfb938a6149d42449c4167f1ad08156e3d6a6bb09a7e587e6c00515",
+      "bit_size_in": 3.98,
+      "bit_size_source": "BS curve mode",
+      "raw_sha256": {
+        "las": "c45c8b22413e9a7f51929a7e548088805b43b3b48b52835dc22284f960d3ac61",
+        "rock_eval": "4085a58857f2a86f4f7cd54962efc67b1ccb694f3adbcc70c71cdb4dee646b6c"
+      },
+      "counts": {
+        "raw_rows": 10768,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 11,
+        "staged_rows": 10756,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 0,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 109,
+        "toc_finite": 109,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 0,
+        "toc_merged": 0,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 109,
+        "masked_total": 0
+      }
+    },
+    {
+      "well": "Looma_1",
+      "mode": "qc",
+      "staged_sha256": "7336bf636d7e48b7116c18738be7794535241c46e01488b22fda794a86a5ba80",
+      "bit_size_in": 8.5,
+      "bit_size_source": "loader default (no BS curve)",
+      "raw_sha256": {
+        "las": "b818125335f89e7d8a194158a6592f7b3e6753f1a24a7924a996de4142e895f2",
+        "rock_eval": "78b2150f06013d5f51ce856e5262264de7d02b6e11172c2887a43ab41bc8e746"
+      },
+      "counts": {
+        "raw_rows": 49911,
+        "surface_rows_dropped": 0,
+        "severe_washout_rows_dropped": 2,
+        "staged_rows": 49909,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 0,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 14,
+        "toc_finite": 14,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 0,
+        "toc_merged": 0,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 14,
+        "masked_total": 0
+      }
+    },
+    {
+      "well": "Nicolay_1",
+      "mode": "qc",
+      "staged_sha256": "ff8f575578fbcefc0149334b8b08050ca97ae1eb1cdba6969cfd155a70e9446c",
+      "bit_size_in": 12.25,
+      "bit_size_source": "BS curve mode",
+      "raw_sha256": {
+        "las": "079e8d3740c7eedff23b1429afb3a9327d87c311e20c74296301c43c1dfcdb37",
+        "rock_eval": "fea5bf5c9b16a831152ed9ad51f0584194246d33dbf0ddfa4acaf9b3f061cf68"
+      },
+      "counts": {
+        "raw_rows": 23048,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 407,
+        "staged_rows": 22640,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 4,
+          "RESD": 0,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 91,
+        "toc_finite": 91,
+        "toc_out_of_log_range": 2,
+        "toc_no_log_support": 3,
+        "toc_merged": 3,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 83,
+        "masked_total": 4
+      }
+    },
+    {
+      "well": "Solanum_1",
+      "mode": "qc",
+      "staged_sha256": "9776718d5ec3c3cf06c17d048053518477b51bb8107ea1a6afe6e860265d81b0",
+      "bit_size_in": 2.9921,
+      "bit_size_source": "BS curve mode",
+      "raw_sha256": {
+        "las": "816261e375112bd694efac7da8ef61c4936e2d5c27ca8927f494768279a1d7f4",
+        "rock_eval": "02b2ed632b98dcb33281df6c11c5feb47e1340e18eb45546007ef9d543800cae"
+      },
+      "counts": {
+        "raw_rows": 5455,
+        "surface_rows_dropped": 1,
+        "severe_washout_rows_dropped": 0,
+        "staged_rows": 5454,
+        "masked_values": {
+          "GR": 0,
+          "RHOB": 0,
+          "NPHI": 0,
+          "DT": 57,
+          "RESD": 9,
+          "MEASURED_TOC": 0
+        },
+        "rock_eval_rows": 102,
+        "toc_finite": 102,
+        "toc_out_of_log_range": 0,
+        "toc_no_log_support": 1,
+        "toc_merged": 19,
+        "toc_dropped_by_qc": 0,
+        "toc_rows_staged": 82,
+        "masked_total": 66
+      }
+    }
+  ]
+}

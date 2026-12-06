@@ -1,0 +1,717 @@
+{
+  "tenant_id": "goldwyer-benchmark",
+  "record_version": "pvqa-ledger-v1",
+  "records": [
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 1,
+      "event_id": "59144de5-ede8-5784-8ae5-e7ecf49998a4",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "curves.ingest",
+      "resource_type": "well_curves",
+      "resource_id": "63e80067-1703-5349-b7c6-e5fc1f2d3ffd",
+      "payload_json": {
+        "bit_size_in": 3.98,
+        "bit_size_source": "BS curve mode",
+        "counts": {
+          "masked_total": 0,
+          "masked_values": {
+            "DT": 0,
+            "GR": 0,
+            "MEASURED_TOC": 0,
+            "NPHI": 0,
+            "RESD": 0,
+            "RHOB": 0
+          },
+          "raw_rows": 10768,
+          "rock_eval_rows": 109,
+          "severe_washout_rows_dropped": 0,
+          "staged_rows": 10767,
+          "surface_rows_dropped": 1,
+          "toc_dropped_by_qc": 0,
+          "toc_finite": 109,
+          "toc_merged": 0,
+          "toc_no_log_support": 0,
+          "toc_out_of_log_range": 0,
+          "toc_rows_staged": 109
+        },
+        "curve_version": "eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b",
+        "is_valid": true,
+        "mode": "raw",
+        "out_of_bounds_counts": {
+          "CALI": 3390,
+          "DT": 0,
+          "GR": 0,
+          "LOG10_RES": 0,
+          "MEASURED_TOC": 0,
+          "NPHI": 0,
+          "RHOB": 0
+        },
+        "physical_well_key": "W005872",
+        "raw_sha256": {
+          "las": "c45c8b22413e9a7f51929a7e548088805b43b3b48b52835dc22284f960d3ac61",
+          "rock_eval": "4085a58857f2a86f4f7cd54962efc67b1ccb694f3adbcc70c71cdb4dee646b6c"
+        },
+        "row_count": 10767,
+        "run_label": "goldwyer_raw_preflight",
+        "staged_sha256": "eee24831ab914e58a85d405283023d10faca988989d16cb2e611cc012228860b",
+        "well": "Theia_1",
+        "well_id": "W005872"
+      },
+      "payload_hash": "66f98621b16e6216594dccd4ba08094f1b4205d32061c5ff54c2cf0e37ed041c",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "record_hash": "c2eb07855ed2fdcaa2855d819df83e658479e62b816dc468140ae98b99e834ec",
+      "created_at": "2026-12-06T00:00:00.000001Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 2,
+      "event_id": "15f88abb-86eb-5b1c-a5ad-f93f3a278bde",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "curves.ingest",
+      "resource_type": "well_curves",
+      "resource_id": "28ce8125-4144-56c3-991c-d732942b8a2b",
+      "payload_json": {
+        "bit_size_in": 8.5,
+        "bit_size_source": "loader default (no BS curve)",
+        "counts": {
+          "masked_total": 0,
+          "masked_values": {
+            "DT": 0,
+            "GR": 0,
+            "MEASURED_TOC": 0,
+            "NPHI": 0,
+            "RESD": 0,
+            "RHOB": 0
+          },
+          "raw_rows": 49911,
+          "rock_eval_rows": 14,
+          "severe_washout_rows_dropped": 0,
+          "staged_rows": 49911,
+          "surface_rows_dropped": 0,
+          "toc_dropped_by_qc": 0,
+          "toc_finite": 14,
+          "toc_merged": 0,
+          "toc_no_log_support": 0,
+          "toc_out_of_log_range": 0,
+          "toc_rows_staged": 14
+        },
+        "curve_version": "a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c",
+        "is_valid": true,
+        "mode": "raw",
+        "out_of_bounds_counts": {
+          "CALI": 14689,
+          "DT": 0,
+          "GR": 0,
+          "LOG10_RES": 0,
+          "MEASURED_TOC": 0,
+          "NPHI": 0,
+          "RHOB": 0
+        },
+        "physical_well_key": "LOOMA1",
+        "raw_sha256": {
+          "las": "b818125335f89e7d8a194158a6592f7b3e6753f1a24a7924a996de4142e895f2",
+          "rock_eval": "78b2150f06013d5f51ce856e5262264de7d02b6e11172c2887a43ab41bc8e746"
+        },
+        "row_count": 49911,
+        "run_label": "goldwyer_raw_preflight",
+        "staged_sha256": "a50f5a8bf0746714d0b7586aeedaeb13d1eaa4b479396607f2cb2b305fdf419c",
+        "well": "Looma_1",
+        "well_id": "Looma-1"
+      },
+      "payload_hash": "77f560761278db894f2a4ce49494d71d7ef6b4aaa3a1fd0e801624951a9af756",
+      "prev_hash": "c2eb07855ed2fdcaa2855d819df83e658479e62b816dc468140ae98b99e834ec",
+      "record_hash": "3e878e6de13503995bfc13f2053b4e1287f940137b71de20cb183df5fb45dacd",
+      "created_at": "2026-12-06T00:00:00.000002Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 3,
+      "event_id": "73150d08-9f6c-5415-9094-7f4c5af7b871",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "curves.ingest",
+      "resource_type": "well_curves",
+      "resource_id": "2bc16d91-dca6-5076-aaa3-c8cc0af90bcd",
+      "payload_json": {
+        "bit_size_in": 12.25,
+        "bit_size_source": "BS curve mode",
+        "counts": {
+          "masked_total": 0,
+          "masked_values": {
+            "DT": 0,
+            "GR": 0,
+            "MEASURED_TOC": 0,
+            "NPHI": 0,
+            "RESD": 0,
+            "RHOB": 0
+          },
+          "raw_rows": 23048,
+          "rock_eval_rows": 91,
+          "severe_washout_rows_dropped": 0,
+          "staged_rows": 23047,
+          "surface_rows_dropped": 1,
+          "toc_dropped_by_qc": 0,
+          "toc_finite": 91,
+          "toc_merged": 3,
+          "toc_no_log_support": 3,
+          "toc_out_of_log_range": 2,
+          "toc_rows_staged": 83
+        },
+        "curve_version": "e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75",
+        "is_valid": true,
+        "mode": "raw",
+        "out_of_bounds_counts": {
+          "CALI": 0,
+          "DT": 4,
+          "GR": 0,
+          "LOG10_RES": 0,
+          "MEASURED_TOC": 0,
+          "NPHI": 0,
+          "RHOB": 0
+        },
+        "physical_well_key": "W003894",
+        "raw_sha256": {
+          "las": "079e8d3740c7eedff23b1429afb3a9327d87c311e20c74296301c43c1dfcdb37",
+          "rock_eval": "fea5bf5c9b16a831152ed9ad51f0584194246d33dbf0ddfa4acaf9b3f061cf68"
+        },
+        "row_count": 23047,
+        "run_label": "goldwyer_raw_preflight",
+        "staged_sha256": "e1c44caddb889873eae23c9be1d3a37f6327ce933ad9464a389e8bb07eb35f75",
+        "well": "Nicolay_1",
+        "well_id": "W003894"
+      },
+      "payload_hash": "cc880eed290d5a482470581e6cf1e7a7bb2ef420a538f3187ff6eb01489701a5",
+      "prev_hash": "3e878e6de13503995bfc13f2053b4e1287f940137b71de20cb183df5fb45dacd",
+      "record_hash": "50627f2a8cc913bc8d063d6e0c6fd363fd0ee98c3961618304d2198393b2037b",
+      "created_at": "2026-12-06T00:00:00.000003Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 4,
+      "event_id": "2b3fa756-9217-55e9-9809-6444f0d1b323",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "curves.ingest",
+      "resource_type": "well_curves",
+      "resource_id": "17b27440-c9c5-58bf-9e84-57e7060afe5d",
+      "payload_json": {
+        "bit_size_in": 2.9921,
+        "bit_size_source": "BS curve mode",
+        "counts": {
+          "masked_total": 0,
+          "masked_values": {
+            "DT": 0,
+            "GR": 0,
+            "MEASURED_TOC": 0,
+            "NPHI": 0,
+            "RESD": 0,
+            "RHOB": 0
+          },
+          "raw_rows": 5455,
+          "rock_eval_rows": 102,
+          "severe_washout_rows_dropped": 0,
+          "staged_rows": 5454,
+          "surface_rows_dropped": 1,
+          "toc_dropped_by_qc": 0,
+          "toc_finite": 102,
+          "toc_merged": 19,
+          "toc_no_log_support": 1,
+          "toc_out_of_log_range": 0,
+          "toc_rows_staged": 82
+        },
+        "curve_version": "e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040",
+        "is_valid": true,
+        "mode": "raw",
+        "out_of_bounds_counts": {
+          "CALI": 5404,
+          "DT": 57,
+          "GR": 0,
+          "LOG10_RES": 9,
+          "MEASURED_TOC": 0,
+          "NPHI": 0,
+          "RHOB": 0
+        },
+        "physical_well_key": "W001277",
+        "raw_sha256": {
+          "las": "816261e375112bd694efac7da8ef61c4936e2d5c27ca8927f494768279a1d7f4",
+          "rock_eval": "02b2ed632b98dcb33281df6c11c5feb47e1340e18eb45546007ef9d543800cae"
+        },
+        "row_count": 5454,
+        "run_label": "goldwyer_raw_preflight",
+        "staged_sha256": "e96838cc9f157854583aa348a06c8e806c70b80eb8fed35857356b42d6cac040",
+        "well": "Solanum_1",
+        "well_id": "W001277"
+      },
+      "payload_hash": "2fd3b59445ae7f22574284c8fde8e763296827b482564dabd03cd1ab28a692bf",
+      "prev_hash": "50627f2a8cc913bc8d063d6e0c6fd363fd0ee98c3961618304d2198393b2037b",
+      "record_hash": "c9efbf3eb95151fc4cd8185b83cb64810d002b9620b1a3bad0df866193a6c6cb",
+      "created_at": "2026-12-06T00:00:00.000004Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 5,
+      "event_id": "651e1887-f589-58c9-8851-cc265e8516e3",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "experiment.create",
+      "resource_type": "experiment",
+      "resource_id": "afa89ebc-f5cc-5788-9971-7dfa3dd2915d",
+      "payload_json": {
+        "experiment_id": "afa89ebc-f5cc-5788-9971-7dfa3dd2915d",
+        "holdout_well_id": null,
+        "predictor_columns": [
+          "GR",
+          "RHOB",
+          "NPHI",
+          "DT",
+          "LOG10_RES"
+        ],
+        "run_label": "goldwyer_raw_preflight",
+        "wells": [
+          "W005872",
+          "Looma-1",
+          "W003894",
+          "W001277"
+        ]
+      },
+      "payload_hash": "015de61fe0e048bd94ccd0c76af8e0e2628d03360ec6c9171bc129729a684bc4",
+      "prev_hash": "c9efbf3eb95151fc4cd8185b83cb64810d002b9620b1a3bad0df866193a6c6cb",
+      "record_hash": "04706597094ea090c05ff0ecc6cd12d67e87b2d19c42b03cd3bad7556d1c4b3b",
+      "created_at": "2026-12-06T00:00:00.000005Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 6,
+      "event_id": "a750589d-d047-555f-af85-d2c8d23f90f8",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "experiment.fail",
+      "resource_type": "experiment",
+      "resource_id": "afa89ebc-f5cc-5788-9971-7dfa3dd2915d",
+      "payload_json": {
+        "blocking_codes": [
+          "DATA_GRADE_BLOCKED"
+        ],
+        "data_grade": "D",
+        "error_code": "DATA_GRADE_BLOCKED",
+        "experiment_id": "afa89ebc-f5cc-5788-9971-7dfa3dd2915d",
+        "gate_report_sha256": "0f6eea2d59a7a1929d983d1522e42473174317e5bcb5206de57a9a289ee84caa",
+        "run_label": "goldwyer_raw_preflight"
+      },
+      "payload_hash": "55fcbdfe2559231423f60a7eec3ba569f58be3c727d5edb30dfb3ffe3bdc6210",
+      "prev_hash": "04706597094ea090c05ff0ecc6cd12d67e87b2d19c42b03cd3bad7556d1c4b3b",
+      "record_hash": "4621d677079c18aadff45c6a8b0c146e852547b3bbde2b8c954337f54b9a03c0",
+      "created_at": "2026-12-06T00:00:00.000006Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 7,
+      "event_id": "11e114a3-40dc-56a0-b8d0-a696487df991",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "curves.ingest",
+      "resource_type": "well_curves",
+      "resource_id": "cba0214f-8c02-51dd-aad4-1c6b18acfc5d",
+      "payload_json": {
+        "bit_size_in": 3.98,
+        "bit_size_source": "BS curve mode",
+        "counts": {
+          "masked_total": 0,
+          "masked_values": {
+            "DT": 0,
+            "GR": 0,
+            "MEASURED_TOC": 0,
+            "NPHI": 0,
+            "RESD": 0,
+            "RHOB": 0
+          },
+          "raw_rows": 10768,
+          "rock_eval_rows": 109,
+          "severe_washout_rows_dropped": 11,
+          "staged_rows": 10756,
+          "surface_rows_dropped": 1,
+          "toc_dropped_by_qc": 0,
+          "toc_finite": 109,
+          "toc_merged": 0,
+          "toc_no_log_support": 0,
+          "toc_out_of_log_range": 0,
+          "toc_rows_staged": 109
+        },
+        "curve_version": "074df5fcccfb938a6149d42449c4167f1ad08156e3d6a6bb09a7e587e6c00515",
+        "is_valid": true,
+        "mode": "qc",
+        "out_of_bounds_counts": {
+          "CALI": 3390,
+          "DT": 0,
+          "GR": 0,
+          "LOG10_RES": 0,
+          "MEASURED_TOC": 0,
+          "NPHI": 0,
+          "RHOB": 0
+        },
+        "physical_well_key": "W005872",
+        "raw_sha256": {
+          "las": "c45c8b22413e9a7f51929a7e548088805b43b3b48b52835dc22284f960d3ac61",
+          "rock_eval": "4085a58857f2a86f4f7cd54962efc67b1ccb694f3adbcc70c71cdb4dee646b6c"
+        },
+        "row_count": 10756,
+        "run_label": "goldwyer_qc_remediated",
+        "staged_sha256": "074df5fcccfb938a6149d42449c4167f1ad08156e3d6a6bb09a7e587e6c00515",
+        "well": "Theia_1",
+        "well_id": "W005872"
+      },
+      "payload_hash": "6e99f3bebac797057e43dcd5c46f96283e3bfac9920b0a703f23a1d9b547fd99",
+      "prev_hash": "4621d677079c18aadff45c6a8b0c146e852547b3bbde2b8c954337f54b9a03c0",
+      "record_hash": "7463c079872e09e687a5609d235b3b3b469db53f401e417c59e6547f05496a95",
+      "created_at": "2026-12-06T00:00:00.000007Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 8,
+      "event_id": "63c661bd-d14d-5659-96ae-f50da55767e0",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "curves.ingest",
+      "resource_type": "well_curves",
+      "resource_id": "2214a964-014f-5770-8396-a6d8fddfed8d",
+      "payload_json": {
+        "bit_size_in": 8.5,
+        "bit_size_source": "loader default (no BS curve)",
+        "counts": {
+          "masked_total": 0,
+          "masked_values": {
+            "DT": 0,
+            "GR": 0,
+            "MEASURED_TOC": 0,
+            "NPHI": 0,
+            "RESD": 0,
+            "RHOB": 0
+          },
+          "raw_rows": 49911,
+          "rock_eval_rows": 14,
+          "severe_washout_rows_dropped": 2,
+          "staged_rows": 49909,
+          "surface_rows_dropped": 0,
+          "toc_dropped_by_qc": 0,
+          "toc_finite": 14,
+          "toc_merged": 0,
+          "toc_no_log_support": 0,
+          "toc_out_of_log_range": 0,
+          "toc_rows_staged": 14
+        },
+        "curve_version": "7336bf636d7e48b7116c18738be7794535241c46e01488b22fda794a86a5ba80",
+        "is_valid": true,
+        "mode": "qc",
+        "out_of_bounds_counts": {
+          "CALI": 14689,
+          "DT": 0,
+          "GR": 0,
+          "LOG10_RES": 0,
+          "MEASURED_TOC": 0,
+          "NPHI": 0,
+          "RHOB": 0
+        },
+        "physical_well_key": "LOOMA1",
+        "raw_sha256": {
+          "las": "b818125335f89e7d8a194158a6592f7b3e6753f1a24a7924a996de4142e895f2",
+          "rock_eval": "78b2150f06013d5f51ce856e5262264de7d02b6e11172c2887a43ab41bc8e746"
+        },
+        "row_count": 49909,
+        "run_label": "goldwyer_qc_remediated",
+        "staged_sha256": "7336bf636d7e48b7116c18738be7794535241c46e01488b22fda794a86a5ba80",
+        "well": "Looma_1",
+        "well_id": "Looma-1"
+      },
+      "payload_hash": "3073c926179d32f3a589c01dfd467fbf1048bcdd6c1a31b1f32908960ecac049",
+      "prev_hash": "7463c079872e09e687a5609d235b3b3b469db53f401e417c59e6547f05496a95",
+      "record_hash": "e5efa3d404bfe4e6ba3a0e00c28628b624ee36c54eb30807ec913d55e796ea55",
+      "created_at": "2026-12-06T00:00:00.000008Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 9,
+      "event_id": "872da7cc-d9e6-56ef-b1ad-9227d4bc4594",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "curves.ingest",
+      "resource_type": "well_curves",
+      "resource_id": "cf3930e6-1ef6-5914-aad9-f88548aed573",
+      "payload_json": {
+        "bit_size_in": 12.25,
+        "bit_size_source": "BS curve mode",
+        "counts": {
+          "masked_total": 4,
+          "masked_values": {
+            "DT": 4,
+            "GR": 0,
+            "MEASURED_TOC": 0,
+            "NPHI": 0,
+            "RESD": 0,
+            "RHOB": 0
+          },
+          "raw_rows": 23048,
+          "rock_eval_rows": 91,
+          "severe_washout_rows_dropped": 407,
+          "staged_rows": 22640,
+          "surface_rows_dropped": 1,
+          "toc_dropped_by_qc": 0,
+          "toc_finite": 91,
+          "toc_merged": 3,
+          "toc_no_log_support": 3,
+          "toc_out_of_log_range": 2,
+          "toc_rows_staged": 83
+        },
+        "curve_version": "ff8f575578fbcefc0149334b8b08050ca97ae1eb1cdba6969cfd155a70e9446c",
+        "is_valid": true,
+        "mode": "qc",
+        "out_of_bounds_counts": {
+          "CALI": 0,
+          "DT": 0,
+          "GR": 0,
+          "LOG10_RES": 0,
+          "MEASURED_TOC": 0,
+          "NPHI": 0,
+          "RHOB": 0
+        },
+        "physical_well_key": "W003894",
+        "raw_sha256": {
+          "las": "079e8d3740c7eedff23b1429afb3a9327d87c311e20c74296301c43c1dfcdb37",
+          "rock_eval": "fea5bf5c9b16a831152ed9ad51f0584194246d33dbf0ddfa4acaf9b3f061cf68"
+        },
+        "row_count": 22640,
+        "run_label": "goldwyer_qc_remediated",
+        "staged_sha256": "ff8f575578fbcefc0149334b8b08050ca97ae1eb1cdba6969cfd155a70e9446c",
+        "well": "Nicolay_1",
+        "well_id": "W003894"
+      },
+      "payload_hash": "6a91243f32c66cb7590e7c078b19e2531e82f9baecac4b7ab008683aea791adc",
+      "prev_hash": "e5efa3d404bfe4e6ba3a0e00c28628b624ee36c54eb30807ec913d55e796ea55",
+      "record_hash": "41d8c2b031c88d19088dd06b9bebe3d6580ca963346d2c584d40f734e14f3e04",
+      "created_at": "2026-12-06T00:00:00.000009Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 10,
+      "event_id": "72c3dccd-a0d5-5f0d-b643-6993bca5915e",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "curves.ingest",
+      "resource_type": "well_curves",
+      "resource_id": "1a8724e3-6260-5a92-b211-ce32afb54492",
+      "payload_json": {
+        "bit_size_in": 2.9921,
+        "bit_size_source": "BS curve mode",
+        "counts": {
+          "masked_total": 66,
+          "masked_values": {
+            "DT": 57,
+            "GR": 0,
+            "MEASURED_TOC": 0,
+            "NPHI": 0,
+            "RESD": 9,
+            "RHOB": 0
+          },
+          "raw_rows": 5455,
+          "rock_eval_rows": 102,
+          "severe_washout_rows_dropped": 0,
+          "staged_rows": 5454,
+          "surface_rows_dropped": 1,
+          "toc_dropped_by_qc": 0,
+          "toc_finite": 102,
+          "toc_merged": 19,
+          "toc_no_log_support": 1,
+          "toc_out_of_log_range": 0,
+          "toc_rows_staged": 82
+        },
+        "curve_version": "9776718d5ec3c3cf06c17d048053518477b51bb8107ea1a6afe6e860265d81b0",
+        "is_valid": true,
+        "mode": "qc",
+        "out_of_bounds_counts": {
+          "CALI": 5404,
+          "DT": 0,
+          "GR": 0,
+          "LOG10_RES": 0,
+          "MEASURED_TOC": 0,
+          "NPHI": 0,
+          "RHOB": 0
+        },
+        "physical_well_key": "W001277",
+        "raw_sha256": {
+          "las": "816261e375112bd694efac7da8ef61c4936e2d5c27ca8927f494768279a1d7f4",
+          "rock_eval": "02b2ed632b98dcb33281df6c11c5feb47e1340e18eb45546007ef9d543800cae"
+        },
+        "row_count": 5454,
+        "run_label": "goldwyer_qc_remediated",
+        "staged_sha256": "9776718d5ec3c3cf06c17d048053518477b51bb8107ea1a6afe6e860265d81b0",
+        "well": "Solanum_1",
+        "well_id": "W001277"
+      },
+      "payload_hash": "029cbace5ca2892cc25f4bfcb269d6e5f78daad370409f91cdc021e906663c23",
+      "prev_hash": "41d8c2b031c88d19088dd06b9bebe3d6580ca963346d2c584d40f734e14f3e04",
+      "record_hash": "d2e5ac26c992c0490b21e2cf137348620efec85a8d71a86b6362c58ffece9655",
+      "created_at": "2026-12-06T00:00:00.000010Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 11,
+      "event_id": "baab75a3-0206-56db-83ef-e5a5c28e3212",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "experiment.create",
+      "resource_type": "experiment",
+      "resource_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+      "payload_json": {
+        "experiment_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+        "holdout_well_id": null,
+        "predictor_columns": [
+          "GR",
+          "RHOB",
+          "NPHI",
+          "DT",
+          "LOG10_RES"
+        ],
+        "run_label": "goldwyer_qc_remediated",
+        "staging_manifest_sha256": "6fb6795bcd3d5ec86c13ac3e9169f3b18e4b644ec755f36b7ab0fd9e19c2824a",
+        "wells": [
+          "W005872",
+          "Looma-1",
+          "W003894",
+          "W001277"
+        ]
+      },
+      "payload_hash": "5434329f3a5dc3d78e31f199172f2d5d903d285f750d723cc4fda8b6c501853c",
+      "prev_hash": "d2e5ac26c992c0490b21e2cf137348620efec85a8d71a86b6362c58ffece9655",
+      "record_hash": "dcc25506bb22fa4cc5aef52430d6a0ac539596304aa437ace5f9cf6cc8db0b10",
+      "created_at": "2026-12-06T00:00:00.000011Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 12,
+      "event_id": "fa919518-9ad8-504c-a2cb-a579709971ac",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "experiment.start",
+      "resource_type": "experiment",
+      "resource_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+      "payload_json": {
+        "experiment_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+        "model_types": [
+          "RandomForest",
+          "GradientBoosting",
+          "LightGBM",
+          "XGBoost"
+        ],
+        "random_seed": 42,
+        "run_label": "goldwyer_qc_remediated"
+      },
+      "payload_hash": "65744acc4d431e85f34f6b60ff3d060da303343bd04ec5e6fda8e1b668c5eaa1",
+      "prev_hash": "dcc25506bb22fa4cc5aef52430d6a0ac539596304aa437ace5f9cf6cc8db0b10",
+      "record_hash": "3a53c4de382bce639eb78fef7fee269119fdd9835face45c6b372a8ff7034ecd",
+      "created_at": "2026-12-06T00:00:00.000012Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 13,
+      "event_id": "daac0f38-080f-5972-b8b0-abf25086aca3",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "experiment.complete",
+      "resource_type": "experiment",
+      "resource_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+      "payload_json": {
+        "champion": "LightGBM",
+        "data_grade": "C",
+        "experiment_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+        "metrics_sha256": "eb0a6d1639ed1722e368393647957b230484c536832bfd81fd6857155d59028a",
+        "report_sha256": "6ecd62ec34aacae37236283328d9b1aa2cb392159dda033226949d6f298e587d",
+        "run_label": "goldwyer_qc_remediated",
+        "staging_manifest_sha256": "6fb6795bcd3d5ec86c13ac3e9169f3b18e4b644ec755f36b7ab0fd9e19c2824a"
+      },
+      "payload_hash": "7fc13d0318a00d612991a692552bd0843d678ad9b015a06fb9e15524cd8e2dda",
+      "prev_hash": "3a53c4de382bce639eb78fef7fee269119fdd9835face45c6b372a8ff7034ecd",
+      "record_hash": "ac0af4f91b4fc9b7e3aba68a24979da6e690c1462bec644c9d05af371aa67d73",
+      "created_at": "2026-12-06T00:00:00.000013Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 14,
+      "event_id": "34dbe026-7184-51b9-84e8-3b4ca715d531",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "ledger.checkpoint",
+      "resource_type": "ledger",
+      "resource_id": "0a2e8021-452a-5ddc-a3fb-cf35db1697b5",
+      "payload_json": {
+        "anchor_bucket": "petrovault-ledger-anchors",
+        "anchor_minio_key": "goldwyer-benchmark/checkpoints/00000000000000000013.json",
+        "anchor_version_id": "3edc35f95c058a56baad6d1deac95d1a",
+        "ledger_id": "petrovault-audit-v1",
+        "record_hash": "ac0af4f91b4fc9b7e3aba68a24979da6e690c1462bec644c9d05af371aa67d73",
+        "sequence": 13,
+        "signing_key_id": "goldwyer-benchmark-5621e6c359385db7"
+      },
+      "payload_hash": "b5f1d1fed868496ff7caf07a7af908b3b3977f1594610de53815e86f36517def",
+      "prev_hash": "ac0af4f91b4fc9b7e3aba68a24979da6e690c1462bec644c9d05af371aa67d73",
+      "record_hash": "60008eea362452b2cf1e66fcaa022642dd4a4dfc5112b4491fefb6b629d40f07",
+      "created_at": "2026-12-06T00:00:00.000016Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 15,
+      "event_id": "c18307b7-ccae-5d25-b025-dd7b03100224",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "export.certificate",
+      "resource_type": "experiment",
+      "resource_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+      "payload_json": {
+        "anchored_sequence": 13,
+        "certificate_json_sha256": "961c439c727bb04b15dec99654bd32afbf34227614a70e3b786bb370d98c971a",
+        "certificate_pdf_sha256": "03df905b14e08440b5f994575f94f4366dc571aabf14dc0da2d006b66568c0f8",
+        "data_grade": "C",
+        "experiment_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+        "format": "pdf",
+        "run_label": "goldwyer_qc_remediated",
+        "signing_key_id": "goldwyer-benchmark-5621e6c359385db7"
+      },
+      "payload_hash": "124ece42ab61e174d060b4eb7fb8fc754580775fed45aa78de101b8f2374610c",
+      "prev_hash": "60008eea362452b2cf1e66fcaa022642dd4a4dfc5112b4491fefb6b629d40f07",
+      "record_hash": "7e4ff12be39cbac5a11bcb5dceabcbc0f87d02ecbe7030d5cbc2b6c8304759e9",
+      "created_at": "2026-12-06T00:00:00.000018Z"
+    },
+    {
+      "tenant_id": "goldwyer-benchmark",
+      "sequence": 16,
+      "event_id": "ea5680c1-cec9-5b3b-b6e0-6c690dde12d0",
+      "actor_id": "goldwyer-benchmark-runner",
+      "action": "ledger.checkpoint",
+      "resource_type": "ledger",
+      "resource_id": "0a2e8021-452a-5ddc-a3fb-cf35db1697b5",
+      "payload_json": {
+        "anchor_bucket": "petrovault-ledger-anchors",
+        "anchor_minio_key": "goldwyer-benchmark/checkpoints/00000000000000000015.json",
+        "anchor_version_id": "70fcbf3bac4bf3bf5bf9e9313f88db4f",
+        "ledger_id": "petrovault-audit-v1",
+        "record_hash": "7e4ff12be39cbac5a11bcb5dceabcbc0f87d02ecbe7030d5cbc2b6c8304759e9",
+        "sequence": 15,
+        "signing_key_id": "goldwyer-benchmark-5621e6c359385db7"
+      },
+      "payload_hash": "70a9f2d2be57fc9e75d45f67e7abd3cbd412f08ac2c1f60b808dbb28dc7dbd12",
+      "prev_hash": "7e4ff12be39cbac5a11bcb5dceabcbc0f87d02ecbe7030d5cbc2b6c8304759e9",
+      "record_hash": "5875ad3fae9a4c510e23116df99586645f09c9701d54e2a1f692bda4216d2a26",
+      "created_at": "2026-12-06T00:00:00.000021Z"
+    }
+  ],
+  "verification": {
+    "valid": true,
+    "verification_scope": "full",
+    "verified_entries": 16,
+    "first_sequence": 1,
+    "last_sequence": 16,
+    "break_at_sequence": null,
+    "break_reason": null,
+    "expected_hash": null,
+    "actual_hash": null,
+    "latest_checkpoint": {
+      "sequence": 15,
+      "record_hash": "7e4ff12be39cbac5a11bcb5dceabcbc0f87d02ecbe7030d5cbc2b6c8304759e9",
+      "signature_valid": true,
+      "matches_ledger": true,
+      "anchor_version_id": "70fcbf3bac4bf3bf5bf9e9313f88db4f"
+    },
+    "unanchored_tail": {
+      "from_sequence": 16,
+      "to_sequence": 16,
+      "count": 1
+    },
+    "verification_timestamp": "2026-12-06T00:00:00.000022Z"
+  }
+}

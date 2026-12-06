@@ -44,6 +44,28 @@ def _scope_lines(name: str, scope: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def _staging_lines(staging: dict[str, Any]) -> list[str]:
+    """Optional input-staging / QC-remediation provenance (benchmark certificates)."""
+    lines = [
+        f"Run label: {staging.get('run_label', '')}",
+        f"Staging manifest SHA-256: {staging.get('staging_manifest_sha256', '')}",
+    ]
+    for rule in staging.get("rules") or []:
+        lines.append(f"Rule: {rule}")
+    for well in staging.get("wells") or []:
+        masked = well.get("masked_values") or {}
+        masked_text = ", ".join(f"{k}={v}" for k, v in masked.items()) or "none"
+        lines.append(
+            f"{well.get('well')}: raw rows={well.get('raw_rows')} "
+            f"surface dropped={well.get('surface_rows_dropped')} "
+            f"severe-washout dropped={well.get('severe_washout_rows_dropped')} "
+            f"staged rows={well.get('staged_rows')} masked values [{masked_text}] "
+            f"(total {well.get('masked_total')}) TOC staged={well.get('toc_rows_staged')} "
+            f"staged sha256={well.get('staged_sha256')}"
+        )
+    return lines
+
+
 def certificate_lines(certificate: dict[str, Any]) -> list[tuple[str, list[str]]]:
     metrics = certificate.get("metrics") or {}
     anchor = certificate.get("anchored_checkpoint") or {}
@@ -60,7 +82,7 @@ def certificate_lines(certificate: dict[str, Any]) -> list[tuple[str, list[str]]
     performance += _scope_lines("Reserved holdout", metrics.get("holdout"))
     if metrics.get("coverage_note"):
         performance.append(str(metrics["coverage_note"]))
-    return [
+    sections: list[tuple[str, list[str]]] = [
         ("Experiment", [
             f"Experiment id: {certificate['experiment_id']}",
             f"Name: {certificate.get('experiment_name', '')}",
@@ -89,6 +111,10 @@ def certificate_lines(certificate: dict[str, Any]) -> list[tuple[str, list[str]]
             f"Signature (base64): {certificate['signature']}",
         ]),
     ]
+    staging = certificate.get("input_staging")
+    if staging:
+        sections.insert(3, ("Input staging and QC remediation", _staging_lines(staging)))
+    return sections
 
 
 def _wrapped(lines: Iterable[str]) -> list[str]:

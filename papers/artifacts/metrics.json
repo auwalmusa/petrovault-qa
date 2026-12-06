@@ -1,0 +1,174 @@
+{
+  "experiment_id": "47456784-d6e9-557d-acad-6d8209b5d5bd",
+  "exported_at": "2026-12-06T00:00:00.000000Z",
+  "protocol": "B",
+  "model_type": "LightGBM",
+  "random_seed": 42,
+  "predictor_columns": [
+    "GR",
+    "RHOB",
+    "NPHI",
+    "DT",
+    "LOG10_RES"
+  ],
+  "evaluation_label": "blind_well",
+  "metrics": {
+    "pooled_oof": {
+      "n_samples": 288,
+      "n_wells": 4,
+      "rmse": 1.3309489060083424,
+      "mae": 0.9147914776777724,
+      "r2": {
+        "value": -0.43399398119028265,
+        "reason": null,
+        "n_samples": 288
+      },
+      "coverage_90": 0.7708333333333334,
+      "coverage_hit_count": 222,
+      "mpiw_90": 3.9852998995558866
+    },
+    "per_well": [
+      {
+        "well_id": "Looma-1",
+        "n_samples": 14,
+        "n_wells": 1,
+        "rmse": 0.8672063830744217,
+        "mae": 0.6930554848107215,
+        "r2": {
+          "value": -1.6347047961538617,
+          "reason": null,
+          "n_samples": 14
+        },
+        "coverage_90": 1.0,
+        "coverage_hit_count": 14,
+        "mpiw_90": 5.160612221326247
+      },
+      {
+        "well_id": "W001277",
+        "n_samples": 82,
+        "n_wells": 1,
+        "rmse": 0.7363297187966056,
+        "mae": 0.5560228835669014,
+        "r2": {
+          "value": -1.3003723340136348,
+          "reason": null,
+          "n_samples": 82
+        },
+        "coverage_90": 1.0,
+        "coverage_hit_count": 82,
+        "mpiw_90": 5.5601038963338345
+      },
+      {
+        "well_id": "W003894",
+        "n_samples": 83,
+        "n_wells": 1,
+        "rmse": 0.6692198968164635,
+        "mae": 0.5448939042053456,
+        "r2": {
+          "value": -3.1779588700895056,
+          "reason": null,
+          "n_samples": 83
+        },
+        "coverage_90": 1.0,
+        "coverage_hit_count": 83,
+        "mpiw_90": 5.62193738929293
+      },
+      {
+        "well_id": "W005872",
+        "n_samples": 109,
+        "n_wells": 1,
+        "rmse": 1.9583059374288998,
+        "mae": 1.4948357640579701,
+        "r2": {
+          "value": -1.0965558268783235,
+          "reason": null,
+          "n_samples": 109
+        },
+        "coverage_90": 0.3944954128440367,
+        "coverage_hit_count": 43,
+        "mpiw_90": 1.403380524429728
+      }
+    ],
+    "holdout": null,
+    "coverage_note": "90% is nominal marginal coverage; depth samples within a well are correlated, so empirical coverage is not an independent-sample guarantee."
+  },
+  "conformal": {
+    "alpha": 0.1,
+    "nominal_coverage": 0.9,
+    "mapie_version": "1.6.0",
+    "method": "plus",
+    "cv_strategy": "LeaveOneGroupOut"
+  },
+  "feature_importance": [
+    {
+      "feature": "DELTA_LOG_R",
+      "mean_abs_shap": 0.35092293139094227
+    },
+    {
+      "feature": "NPHI",
+      "mean_abs_shap": 0.21942626629402606
+    },
+    {
+      "feature": "RHOB",
+      "mean_abs_shap": 0.18891839334956054
+    },
+    {
+      "feature": "GR",
+      "mean_abs_shap": 0.1674179624518919
+    },
+    {
+      "feature": "DT",
+      "mean_abs_shap": 0.16297818338475425
+    },
+    {
+      "feature": "LOG10_RES",
+      "mean_abs_shap": 0.09587261148781506
+    }
+  ],
+  "per_fold_metrics": [
+    {
+      "fold": 1,
+      "test_well_id": "Looma-1",
+      "rmse": 0.8672063830744217,
+      "r2": {
+        "value": -1.6347047961538617,
+        "reason": null,
+        "n_samples": 14
+      },
+      "coverage_90": 1.0
+    },
+    {
+      "fold": 2,
+      "test_well_id": "W001277",
+      "rmse": 0.7363297187966056,
+      "r2": {
+        "value": -1.3003723340136348,
+        "reason": null,
+        "n_samples": 82
+      },
+      "coverage_90": 1.0
+    },
+    {
+      "fold": 3,
+      "test_well_id": "W003894",
+      "rmse": 0.6692198968164635,
+      "r2": {
+        "value": -3.1779588700895056,
+        "reason": null,
+        "n_samples": 83
+      },
+      "coverage_90": 1.0
+    },
+    {
+      "fold": 4,
+      "test_well_id": "W005872",
+      "rmse": 1.9583059374288998,
+      "r2": {
+        "value": -1.0965558268783235,
+        "reason": null,
+        "n_samples": 109
+      },
+      "coverage_90": 0.3944954128440367
+    }
+  ]
+}

@@ -1,3 +1,4 @@
 field_packs/**/*.las -text
 field_packs/**/manifest.json -text
 docs/openapi.json text eol=lf
+papers/artifacts/** -text

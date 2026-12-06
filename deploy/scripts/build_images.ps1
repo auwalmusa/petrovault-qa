@@ -10,8 +10,10 @@
     repository@sha256:<digest>, and writes:
 
       deploy/images.lock.json   logical name -> digest reference (input of export_airgap.ps1)
-      deploy/.env               copied from .env.example on first run; the PV_*_IMAGE
-                                lines are rewritten with the resolved digests
+      deploy/.env               copied from .env.example on first run; the first-party
+                                PV_<NAME>_IMAGE_REPO / PV_<NAME>_IMAGE_DIGEST lines are
+                                rewritten with the resolved digests (legacy PV_<NAME>_IMAGE
+                                lines are removed: Compose no longer reads them)
 
     Requires Docker with the containerd image store (Docker Desktop default), so locally
     built images carry a manifest digest that `image@sha256:...` references resolve to.
@@ -47,6 +49,12 @@ $FirstParty = [ordered]@{
     worker            = @{ Repo = "petrovault/worker";          EnvVar = "PV_WORKER_IMAGE" }
     frontend          = @{ Repo = "petrovault/frontend";        EnvVar = "PV_FRONTEND_IMAGE" }
     "minio-bootstrap" = @{ Repo = "petrovault/minio-bootstrap"; EnvVar = "PV_MINIO_BOOTSTRAP_IMAGE" }
+}   # EnvVar is the prefix of the <prefix>_REPO / <prefix>_DIGEST pair in deploy/.env
+
+function Split-DigestRef([string]$Ref) {
+    if ($Ref -cnotmatch $DigestRef) { throw "Image not digest-pinned: $Ref" }
+    $at = $Ref.LastIndexOf("@sha256:")
+    return @{ Repo = $Ref.Substring(0, $at); Digest = $Ref.Substring($at + 8) }
 }
 
 if (-not $NoBuild) {
@@ -74,9 +82,10 @@ foreach ($name in $FirstParty.Keys) {
 # Third-party defaults straight from the prod compose file (already digest-pinned).
 $Compose = Get-Content -Raw -LiteralPath $ProdFile
 foreach ($pair in @(@("postgres", "PV_POSTGRES_IMAGE"), @("redis", "PV_REDIS_IMAGE"), @("minio", "PV_MINIO_IMAGE"))) {
-    $m = [regex]::Match($Compose, '\$\{' + $pair[1] + ':-([^}]+)\}')
-    if (-not $m.Success) { throw "No pinned default for $($pair[1]) in $ProdFile" }
-    $Images[$pair[0]] = $m.Groups[1].Value
+    $p = $pair[1]
+    $m = [regex]::Match($Compose, '\$\{' + $p + '_REPO:-([^}]+)\}@sha256:\$\{' + $p + '_DIGEST:-([0-9a-f]{64})\}')
+    if (-not $m.Success) { throw "No pinned default for ${p}_REPO/_DIGEST in $ProdFile" }
+    $Images[$pair[0]] = "$($m.Groups[1].Value)@sha256:$($m.Groups[2].Value)"
 }
 
 foreach ($name in $Images.Keys) {
@@ -104,12 +113,16 @@ if (-not (Test-Path -LiteralPath $EnvFile)) {
 }
 $EnvText = Get-Content -Raw -LiteralPath $EnvFile
 foreach ($name in $FirstParty.Keys) {
-    $var = $FirstParty[$name].EnvVar
-    $line = "$var=$($Images[$name])"
-    if ($EnvText -match "(?m)^$var=.*$") {
-        $EnvText = [regex]::Replace($EnvText, "(?m)^$var=.*$", $line)
-    } else {
-        $EnvText = $EnvText.TrimEnd() + "`n$line`n"
+    $prefix = $FirstParty[$name].EnvVar
+    $ref = Split-DigestRef $Images[$name]
+    $EnvText = [regex]::Replace($EnvText, "(?m)^$prefix=.*(\r?\n|$)", "")   # legacy full-ref line
+    foreach ($kv in @(@("${prefix}_REPO", $ref.Repo), @("${prefix}_DIGEST", $ref.Digest))) {
+        $line = "$($kv[0])=$($kv[1])"
+        if ($EnvText -match "(?m)^$($kv[0])=.*$") {
+            $EnvText = [regex]::Replace($EnvText, "(?m)^$($kv[0])=.*$", $line)
+        } else {
+            $EnvText = $EnvText.TrimEnd() + "`n$line`n"
+        }
     }
 }
 Set-Content -LiteralPath $EnvFile -Value $EnvText -Encoding utf8NoBOM -NoNewline

@@ -10,7 +10,10 @@ appVersion: "0.5.0"
 kubeVersion: ">=1.27.0-0"
 keywords: [petrophysics, toc, conformal-prediction, audit]
 annotations:
-  # PostgreSQL, Redis and MinIO are first-party templates in this chart (no remote
-  # chart dependencies), so nothing is ever fetched on the target and no Chart.lock
-  # is needed (`helm dependency build` never runs).
-  petrovault.io/dependencies: "none (in-chart postgres/redis/minio)"
+  # SPEC 6.2 amendment A-T20 (docs/SPEC.md 6.5, deploy/README.md "Approved T-20
+  # decisions"): PostgreSQL, Redis and MinIO are first-party StatefulSet templates in
+  # this chart instead of vendored (deprecated) Bitnami subcharts, so there is no
+  # `charts/` directory, no Chart.lock, and nothing is ever fetched on the target
+  # (`helm dependency build` never runs).
+  petrovault.io/dependencies: "none (in-chart postgres/redis/minio StatefulSets)"
+  petrovault.io/spec-amendment: "A-T20"

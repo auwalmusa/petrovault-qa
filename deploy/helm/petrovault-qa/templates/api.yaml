@@ -28,6 +28,8 @@ spec:
       securityContext:
         {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.api.podSecurityContext) | nindent 8 }}
       terminationGracePeriodSeconds: 30
+      initContainers:
+        {{- include "pv.bootstrapGate" (dict "ctx" $ "image" .Values.api.image "name" "api" "role" "api" "logLevel" .Values.api.logLevel) | nindent 8 }}
       containers:
         - name: api
           image: {{ include "pv.image" (dict "ctx" $ "image" .Values.api.image "name" "api") }}

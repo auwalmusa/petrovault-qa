@@ -2821,6 +2821,8 @@ volumes:
 
 Chart dependencies (`postgresql`, `redis`, `minio`) are vendored under `deploy/helm/petrovault/charts/` with a committed `Chart.lock`. Migrations and MinIO bootstrap run as `pre-install`/`pre-upgrade` hook Jobs; API readiness depends on their completion.
 
+> **Amended by A-T20 (§6.5):** the chart lives at `deploy/helm/petrovault-qa/`; PostgreSQL, Redis and MinIO are first-party StatefulSet templates (no vendored subcharts, no `charts/`, no `Chart.lock`); the bootstrap Jobs are `post-install,pre-upgrade` hooks, and the `api`, `worker` and `scheduler` pods are additionally gated by the `wait-for-bootstrap` initContainer.
+
 ```yaml
 # values.yaml (production profile)
 global:
@@ -3122,7 +3124,23 @@ Write-Host "Archive: $ArchivePath" -ForegroundColor Cyan
 Write-Host "SHA-256: $ArchiveHash" -ForegroundColor Cyan
 ```
 
-**Install-side contract (`install_airgap.ps1` / `install_airgap.sh`):** verify `release-manifest.json.sig` against the offline release public key, then verify the SHA-256 of every listed file and reject any unlisted file, **before** `docker load`, `helm install`, or wheelhouse use. Load images, confirm each loaded image digest matches `images.lock.json`, then start with `docker compose up -d --no-build --pull never` (or `helm install` with the vendored chart). `/readyz` must report ready only after the `migrate` and `minio-bootstrap` jobs succeed.
+**Install-side contract (`install_airgap.ps1` / `install_airgap.sh`):** verify `release-manifest.json.sig` against the offline release public key, then verify the SHA-256 of every listed file and reject any unlisted file, **before** `docker load`, `helm install`, or wheelhouse use. *(Tightened by A-T20, §6.5: the installers are delivered out-of-band with the public key, embed their own verifier, verify the signature, the member list and every hash before extracting anything, and never execute a file from the archive before verification.)* Load images, confirm each loaded image digest matches `images.lock.json`, then start with `docker compose up -d --no-build --pull never` (or `helm install` with the vendored chart). `/readyz` must report ready only after the `migrate` and `minio-bootstrap` jobs succeed.
+
+### 6.5 Amendment A-T20 - Deployment Packaging Decisions (approved)
+
+Recorded with T-20 (containerization, Helm chart, signed air-gap export) and its audit remediation. Where this section and §6.0-§6.4 differ, this section governs; everything not listed here is unchanged.
+
+| # | Decision | Replaces | Rationale |
+|---|----------|----------|-----------|
+| 1 | Deployment assets live under `deploy/`: `deploy/docker-compose.prod.yml` (production profile), `deploy/helm/petrovault-qa/`, `deploy/export_airgap.ps1`, `deploy/install_airgap.{ps1,sh}`, `deploy/docker/*.Dockerfile`. | Root `docker-compose.yml`, `deploy/helm/petrovault/` (§6.1, §6.2, §6.3 listing) | One self-contained tree that is exported as-is; the repository root stays application code. |
+| 2 | Images are built only from the separate overlay `deploy/docker-compose.build.yml` on a connected build host (`deploy/scripts/build_images.ps1`). The production file never carries `build:` keys. | `build:` keys in the local-dev override (§6.1.4) as the only build path | The air-gapped profile can never build or pull; a build is an explicit, separate step that also resolves the digests. |
+| 3 | PostgreSQL, Redis and MinIO are first-party StatefulSet templates inside the chart. There are no vendored subcharts, no `charts/*.tgz` and no `Chart.lock`; `helm dependency build` never runs. | Vendored Bitnami subcharts + committed `Chart.lock` (§6.2, §6.3) | The Bitnami charts/images are deprecated for free use; first-party templates keep every image digest-pinned and TLS/non-root settings under our control, with nothing to fetch offline. |
+| 4 | Helm bootstrap ordering: the migrate (Alembic head + SPEC 1.1.7 grants + ledger partitions, weight -10) and MinIO-bootstrap (weight -5) Jobs are `helm.sh/hook: post-install,pre-upgrade` with `hook-delete-policy: before-hook-creation`. The `api`, `worker` and `scheduler` Deployments carry the `wait-for-bootstrap` initContainer (`python -m backend.app.db.bootstrap_gate`), which exits 0 only when the schema revision equals the Alembic head of the pod's own image and the MinIO bootstrap has completed, using the pod's least-privilege identities (`SELECT` on `alembic_version`, granted to `petrovault_api` and `petrovault_worker`; the ledger-verifier MinIO identity). | `pre-install`/`pre-upgrade` hooks only (§6.2) | With in-chart data services a `pre-install` hook would wait for a database Helm creates only after the hook; `pre-upgrade` keeps "schema first" on upgrades, and the initContainer enforces the order for first installs, reschedules and restarts. First install: do not use `helm install --wait` (Helm waits for readiness before post-install hooks); use `kubectl rollout status`. |
+| 5 | Compose image fields are literally `${PV_<NAME>_IMAGE_REPO:-repo}@sha256:${PV_<NAME>_IMAGE_DIGEST...}` - the `@sha256:` is in the file, first-party digests are required (`:?`), third-party digests default to pinned values - and the installers reject any `docker compose config --images` output that is not `repository@sha256:<64 hex>`. | `${PV_<NAME>_IMAGE}` full-reference variables | No environment value can turn a service into a mutable tag. |
+| 6 | Air-gap trust boundary: the installers and the release public key are delivered out-of-band next to the archive. Each installer embeds its own verifier (host Python + `cryptography`, or OpenSSL 3 + GNU tar/.NET) and, before extracting anything, verifies the Ed25519 signature, the release policy, the member list (regular files/directories only, exactly the listed files) and every SHA-256; after extraction it re-verifies every file before any `docker load` or script; any failure deletes the extracted tree. No file from the archive (including `airgap_bundle.py`, which is no longer shipped) is executed before verification. | §6.3 install-side contract (verification order only) | The archive cannot vouch for itself. |
+| 7 | SBOMs are a release gate: `export_airgap.ps1` has no option to skip them (`syft` binary or the digest-pinned syft container); `airgap_bundle.py seal` refuses to sign unless `sbom/sbom_<image>.json` for every image and `sbom/sbom_wheelhouse.json` exist and are CycloneDX JSON; the signed manifest declares them (`"sbom": {"format": "CycloneDX", "required": [...]}`) and the installers require them to be listed, hash-verified and CycloneDX. | `-SbomTool none` smoke-test path | §6.4.2 "SBOM Generation" is blocking; a signed release without SBOMs is not a release. |
+
+CI workflow changes for these gates (`.github/workflows/ci.yml`, §6.4.1) are deferred to T-21.
 
 ### 6.4 CI/CD Verification Gates
 
@@ -3285,6 +3303,7 @@ jobs:
 |---------|------|--------|---------|
 | 1.0.0 | 2024-11-25 | PetroVault Team | Initial specification draft |
 | 1.0.0 (audited) | 2026-11-25 | PetroVault Team | Architectural audit amendments: partition binding, offline JWT, default-deny RBAC, ingest job endpoint; tenant-scoped keys, FORCE RLS, least-privilege identities, storage broker; predictor allowlist and dual-name leakage firewall; tenant-local ledger sequence, heads locking, RFC 8785 hashing, WORM checkpoint anchors; durable async execution with idempotency, frozen inputs, fencing tokens; MAPIE 0.8.6, `lower_90`/`prediction`/`upper_90`, separated OOF/per-well/holdout metrics, Grade D enforcement, prediction-parity gate; air-gapped release completeness |
+| 1.0.0 (A-T20) | 2026-12-06 | PetroVault Team | §6.5 deployment amendment: `deploy/` layout, separate `deploy/docker-compose.build.yml`, first-party StatefulSets instead of Bitnami subcharts/`Chart.lock`, `post-install,pre-upgrade` bootstrap hooks + `wait-for-bootstrap` initContainers, structurally digest-pinned Compose images, verify-before-extract air-gap installers, mandatory CycloneDX SBOMs |
 
 ---
 

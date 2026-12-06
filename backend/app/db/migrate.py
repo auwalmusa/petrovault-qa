@@ -141,8 +141,10 @@ def grant_statements() -> list[str]:
             f"REVOKE ALL ON FUNCTION {qualified} FROM petrovault_api",
             f"GRANT EXECUTE ON FUNCTION {qualified} TO {WORKER_ROLE}",
         ]
-    # /readyz runs under the API identity: schema-head check needs this one read.
-    statements.append(f"GRANT SELECT ON {SCHEMA}.alembic_version TO petrovault_api")
+    # /readyz (API) and the Helm start-up gate (api + worker pods, bootstrap_gate) check
+    # the schema head under the runtime identities: this one read each.
+    for role in _ROLE_GRANTS:
+        statements.append(f"GRANT SELECT ON {SCHEMA}.alembic_version TO {role}")
     statements.append("GRANT CONNECT ON DATABASE petrovault TO petrovault_readiness")
     return statements
 

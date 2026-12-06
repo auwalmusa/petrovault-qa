@@ -1,9 +1,10 @@
 PetroVault-QA {{ .Chart.AppVersion }} ({{ .Release.Name }}, namespace {{ .Release.Namespace }})
 
-1. Bootstrap Jobs for this revision:
-     kubectl -n {{ .Release.Namespace }} wait --for=condition=complete --timeout=20m \
-       job/{{ include "pv.fullname" . }}-migrate-r{{ .Release.Revision }} \
-       job/{{ include "pv.fullname" . }}-minio-bootstrap-r{{ .Release.Revision }}
+1. Bootstrap hook Jobs (post-install / pre-upgrade; Helm has already waited for them):
+     kubectl -n {{ .Release.Namespace }} get job {{ include "pv.fullname" . }}-migrate {{ include "pv.fullname" . }}-minio-bootstrap
+   api/worker/scheduler pods stay in Init (wait-for-bootstrap) until the schema is at the
+   exact Alembic head of their image and MinIO is bootstrapped. First install: do not use
+   `helm install --wait` (it waits before post-install hooks run); use step 2 instead.
 
 2. The API reports Ready only once migrations are at head, MinIO is bootstrapped and the
    trusted JWKS is loaded (GET /readyz):

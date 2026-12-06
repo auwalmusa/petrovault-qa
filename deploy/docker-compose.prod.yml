@@ -3,8 +3,14 @@
 #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env \
 #       up -d --no-build --pull never
 #
-# * Images are referenced by digest only (repository@sha256:...); no `build:` keys here
-#   (SPEC 6.0). Build on a connected host with deploy/docker-compose.build.yml.
+# * Images are referenced by digest only: every `image:` is literally
+#   `${PV_<NAME>_IMAGE_REPO}@sha256:${PV_<NAME>_IMAGE_DIGEST}`, so no variable can turn it
+#   into a mutable tag (a tag in *_REPO is ignored by the runtime once a digest is given).
+#   First-party digests are required (`:?` - Compose refuses to start without them);
+#   third-party digests default to the pinned values. The installers additionally check
+#   that `docker compose config --images` yields only repository@sha256:<64 hex>.
+#   No `build:` keys here (SPEC 6.0): build on a connected host with
+#   deploy/docker-compose.build.yml (amendment A-T20).
 # * Authenticated TLS everywhere (PostgreSQL verify-full, Redis rediss:// + ACL users,
 #   MinIO https) from the offline PKI in ./pki; credentials are Docker secrets read via
 #   *_FILE variables, never environment values. Generate both with
@@ -58,7 +64,7 @@ services:
   postgres:
     <<: *hardening
     pids_limit: 512
-    image: ${PV_POSTGRES_IMAGE:-postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
+    image: ${PV_POSTGRES_IMAGE_REPO:-postgres:16-alpine}@sha256:${PV_POSTGRES_IMAGE_DIGEST:-f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
     user: "70:70"
     entrypoint: ["/bin/sh", "/etc/petrovault/entrypoint-tls.sh"]
     command:
@@ -112,7 +118,7 @@ services:
   redis:
     <<: *hardening
     pids_limit: 512
-    image: ${PV_REDIS_IMAGE:-redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}
+    image: ${PV_REDIS_IMAGE_REPO:-redis:7-alpine}@sha256:${PV_REDIS_IMAGE_DIGEST:-7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}
     user: "999:999"
     command:
       - redis-server
@@ -152,7 +158,7 @@ services:
   minio:
     <<: *hardening
     pids_limit: 512
-    image: ${PV_MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:7cba7a29c46ea160cf4680fec4071732fb46837c2ef403bd322cd8ed8a7c2589}
+    image: ${PV_MINIO_IMAGE_REPO:-cgr.dev/chainguard/minio}@sha256:${PV_MINIO_IMAGE_DIGEST:-7cba7a29c46ea160cf4680fec4071732fb46837c2ef403bd322cd8ed8a7c2589}
     user: "1000:1000"
     command: ["server", "/data", "--certs-dir", "/run/pki/minio", "--console-address", ":9001"]
     environment:
@@ -182,7 +188,7 @@ services:
   migrate:
     <<: *hardening
     pids_limit: 512
-    image: ${PV_API_IMAGE:?set PV_API_IMAGE=petrovault/api@sha256:<digest> (deploy/.env)}
+    image: ${PV_API_IMAGE_REPO:-petrovault/api}@sha256:${PV_API_IMAGE_DIGEST:?set PV_API_IMAGE_DIGEST to the 64-hex image digest (deploy/.env)}
     user: "1000:1000"
     command: ["python", "-m", "backend.app.db.migrate", "--to", "head",
               "--bootstrap-tenant", "${PV_BOOTSTRAP_PARTITION:-petrovault}"]
@@ -201,7 +207,7 @@ services:
   migrate-grants:
     <<: *hardening
     pids_limit: 512
-    image: ${PV_API_IMAGE:?set PV_API_IMAGE=petrovault/api@sha256:<digest> (deploy/.env)}
+    image: ${PV_API_IMAGE_REPO:-petrovault/api}@sha256:${PV_API_IMAGE_DIGEST:?set PV_API_IMAGE_DIGEST to the 64-hex image digest (deploy/.env)}
     user: "1000:1000"
     # SPEC 1.1.7 grants need superuser (the definer role is NOLOGIN BYPASSRLS).
     command: ["python", "-m", "backend.app.db.migrate", "--to", "head", "--grants"]
@@ -220,7 +226,7 @@ services:
   minio-bootstrap:
     <<: *hardening
     pids_limit: 512
-    image: ${PV_MINIO_BOOTSTRAP_IMAGE:?set PV_MINIO_BOOTSTRAP_IMAGE=petrovault/minio-bootstrap@sha256:<digest> (deploy/.env)}
+    image: ${PV_MINIO_BOOTSTRAP_IMAGE_REPO:-petrovault/minio-bootstrap}@sha256:${PV_MINIO_BOOTSTRAP_IMAGE_DIGEST:?set PV_MINIO_BOOTSTRAP_IMAGE_DIGEST to the 64-hex image digest (deploy/.env)}
     user: "1000:1000"
     environment:
       MINIO_ENDPOINT: https://minio:9000
@@ -248,7 +254,7 @@ services:
   # ------------------------------------------------------------- application
   api:
     <<: *hardening
-    image: ${PV_API_IMAGE:?set PV_API_IMAGE=petrovault/api@sha256:<digest> (deploy/.env)}
+    image: ${PV_API_IMAGE_REPO:-petrovault/api}@sha256:${PV_API_IMAGE_DIGEST:?set PV_API_IMAGE_DIGEST to the 64-hex image digest (deploy/.env)}
     user: "1000:1000"
     environment:
       <<: *app-env
@@ -285,7 +291,7 @@ services:
 
   worker:
     <<: *hardening
-    image: ${PV_WORKER_IMAGE:?set PV_WORKER_IMAGE=petrovault/worker@sha256:<digest> (deploy/.env)}
+    image: ${PV_WORKER_IMAGE_REPO:-petrovault/worker}@sha256:${PV_WORKER_IMAGE_DIGEST:?set PV_WORKER_IMAGE_DIGEST to the 64-hex image digest (deploy/.env)}
     user: "1000:1000"
     # -B: embedded beat for the stalled-job recovery sweep; run exactly one such worker.
     command: ["python", "-m", "celery", "-A", "backend.app.workers.celery_app:app", "worker",
@@ -318,7 +324,7 @@ services:
 
   frontend:
     <<: *hardening
-    image: ${PV_FRONTEND_IMAGE:?set PV_FRONTEND_IMAGE=petrovault/frontend@sha256:<digest> (deploy/.env)}
+    image: ${PV_FRONTEND_IMAGE_REPO:-petrovault/frontend}@sha256:${PV_FRONTEND_IMAGE_DIGEST:?set PV_FRONTEND_IMAGE_DIGEST to the 64-hex image digest (deploy/.env)}
     user: "101:101"
     environment:
       PV_API_UPSTREAM: api:8000

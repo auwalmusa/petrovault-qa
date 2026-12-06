@@ -1,18 +1,38 @@
 {{- /*
-One-shot bootstrap Jobs (SPEC 6.0 Bootstrap row). They are ordinary release resources -
-not pre-install hooks - because PostgreSQL and MinIO are part of this release and must
-exist first; the Jobs retry (backoffLimit) until their dependency answers. A new Job name
-per release revision re-runs them on every upgrade. The API's /readyz stays 503 (no
-traffic, nothing enqueued for the workers) until both have completed: schema at head
-and buckets/Object Lock/policies in place.
+One-shot bootstrap Jobs (SPEC 6.2 as amended by A-T20), run as Helm hooks:
+
+  * upgrades   - `pre-upgrade`: the new schema / bucket policies are in place before any
+                 api/worker pod of the new revision is created;
+  * first install - `post-install`: PostgreSQL and MinIO are StatefulSets of this very
+                 release, so a `pre-install` hook would wait forever for a database that
+                 Helm only creates after the hook. The Jobs retry (backoffLimit) until
+                 their dependency answers.
+
+Ordering is weight -10 (migrate + grants), then -5 (MinIO bootstrap); Helm waits for each
+Job to complete and fails the release if one fails. `before-hook-creation` replaces the
+previous revision's Job; finished Jobs expire after ttlSecondsAfterFinished.
+
+Hooks alone cannot stop pods that already exist (first install) or that Kubernetes
+reschedules, so the api, worker and scheduler Deployments also carry the
+`wait-for-bootstrap` initContainer (backend.app.db.bootstrap_gate): the main container
+never starts until the schema is at the exact Alembic head of its own image and the
+MinIO bootstrap has completed.
+
+First install: do not pass `--wait` to `helm install` (Helm 3 waits for readiness before
+running post-install hooks, and the pods are gated on those hooks); use
+`kubectl rollout status` afterwards. `--wait` is fine for `helm upgrade`.
 */ -}}
 {{- $m := dict "ctx" $ "component" "migrate" -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "pv.fullname" . }}-migrate-r{{ .Release.Revision }}
+  name: {{ include "pv.fullname" . }}-migrate
   labels:
     {{- include "pv.componentLabels" $m | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
   backoffLimit: {{ .Values.migrations.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
@@ -95,9 +115,13 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "pv.fullname" . }}-minio-bootstrap-r{{ .Release.Revision }}
+  name: {{ include "pv.fullname" . }}-minio-bootstrap
   labels:
     {{- include "pv.componentLabels" $b | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
   backoffLimit: {{ .Values.minioBootstrap.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.minioBootstrap.activeDeadlineSeconds }}

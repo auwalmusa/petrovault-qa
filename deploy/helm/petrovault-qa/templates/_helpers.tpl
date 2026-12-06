@@ -168,6 +168,30 @@ Compose stack so the *_FILE variables are identical in both deployments.
 - {name: PV_MAX_ATTEMPTS, value: {{ .ctx.Values.celery.maxRetries | quote }}}
 {{- end -}}
 
+{{/*
+Start-up gate (SPEC 6.2, amendment A-T20): the pod's main container starts only once the
+schema is at the exact Alembic head of this image and the MinIO bootstrap has completed.
+Uses the pod's own least-privilege credentials (DB role SELECT on alembic_version; the
+ledger-verifier MinIO identity, as /readyz does).
+(dict "ctx" $ "image" .Values.api.image "name" "api" "role" "api" "logLevel" ...)
+*/}}
+{{- define "pv.bootstrapGate" -}}
+- name: wait-for-bootstrap
+  image: {{ include "pv.image" (dict "ctx" .ctx "image" .image "name" .name) }}
+  imagePullPolicy: {{ .image.pullPolicy }}
+  command: ["python", "-m", "backend.app.db.bootstrap_gate",
+            "--timeout", {{ .ctx.Values.bootstrapGate.timeoutSeconds | quote }},
+            "--interval", {{ .ctx.Values.bootstrapGate.intervalSeconds | quote }}]
+  env:
+    {{- include "pv.appEnv" (dict "ctx" .ctx "role" .role "logLevel" .logLevel) | nindent 4 }}
+  volumeMounts:
+    {{- include "pv.appVolumeMounts" .ctx | nindent 4 }}
+  resources:
+    {{- toYaml .ctx.Values.bootstrapGate.resources | nindent 4 }}
+  securityContext:
+    {{- include "pv.containerSecurityContext" (dict "ctx" .ctx) | nindent 4 }}
+{{- end -}}
+
 {{/* NetworkPolicy peer selector / DNS egress rule. */}}
 {{- define "pv.np.peer" -}}
 - podSelector:

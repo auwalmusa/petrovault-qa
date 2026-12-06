@@ -24,6 +24,8 @@ spec:
         {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.worker.podSecurityContext) | nindent 8 }}
       # acks_late + idempotent, lease-fenced tasks: a terminated task is redelivered.
       terminationGracePeriodSeconds: 120
+      initContainers:
+        {{- include "pv.bootstrapGate" (dict "ctx" $ "image" .Values.worker.image "name" "worker" "role" "worker" "logLevel" .Values.worker.logLevel) | nindent 8 }}
       containers:
         - name: worker
           image: {{ include "pv.image" (dict "ctx" $ "image" .Values.worker.image "name" "worker") }}
@@ -89,6 +91,8 @@ spec:
       {{- include "pv.imagePullSecrets" . | nindent 6 }}
       securityContext:
         {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.worker.podSecurityContext) | nindent 8 }}
+      initContainers:
+        {{- include "pv.bootstrapGate" (dict "ctx" $ "image" .Values.worker.image "name" "worker" "role" "worker" "logLevel" .Values.worker.logLevel) | nindent 8 }}
       containers:
         - name: beat
           image: {{ include "pv.image" (dict "ctx" $ "image" .Values.worker.image "name" "worker") }}

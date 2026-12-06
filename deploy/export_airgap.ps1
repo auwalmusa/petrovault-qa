@@ -9,12 +9,16 @@
       - the Helm chart, packaged offline (no chart repositories, no dependency fetch)
       - the production Compose profile (+ .env template with the pinned digests)
       - the hash-locked offline Python wheelhouse (taken from the worker image)
-      - CycloneDX SBOMs per image and for the wheelhouse (syft)
+      - CycloneDX SBOMs per image and for the wheelhouse (syft) - REQUIRED: the export
+        fails closed, and nothing is signed, unless every SBOM exists and is CycloneDX
+        JSON; MANIFEST policy lists them so installers re-check them
       - a SHA-256 release manifest over every file, signed with the offline Ed25519
-        release key (release-manifest.json + .sig)
-      - offline install scripts that verify the signature and every hash BEFORE
-        `docker load`, `helm install` or wheel import (install_airgap.ps1 / .sh)
-    plus <archive>.tar.sha256 next to the archive.
+        release key (release-manifest.json + .sig; airgap_bundle.py seal)
+    and next to the archive, for out-of-band delivery with the public key:
+      <archive>.tar.sha256, <name>.release-signing.pub.pem and the offline installers
+      <name>.install_airgap.ps1 / .sh, which embed their own verifier and check the
+      signature and every hash BEFORE anything is extracted or run (the copies inside the
+      bundle are for reference only and are never executed by an installer).
 
     Script contract: $ErrorActionPreference = "Stop" and Set-StrictMode -Version Latest;
     every native command is followed by a $LASTEXITCODE check that throws; the export
@@ -38,9 +42,8 @@
     Build the first-party images and refresh ImageLock first (connected build host).
 
 .PARAMETER SbomTool
-    auto (syft on PATH, else the digest-pinned syft container), syft, docker, or none
-    (SBOMs are a release requirement; `none` is for local smoke tests and is recorded in
-    the manifest).
+    auto (syft on PATH, else the digest-pinned syft container), syft or docker.
+    SBOMs are a release requirement: there is no way to export without them.
 
 .PARAMETER Python
     Python interpreter with `cryptography` (signing, chart packaging, deterministic tar).
@@ -70,7 +73,7 @@ param(
 
     [switch]$Build,
 
-    [ValidateSet("auto", "syft", "docker", "none")]
+    [ValidateSet("auto", "syft", "docker")]
     [string]$SbomTool = "auto",
 
     [string]$Python = "python",
@@ -126,7 +129,6 @@ $ImagesDir = Join-Path $ExportDir "images"
 $ChartsDir = Join-Path $ExportDir "charts"
 $WheelsDir = Join-Path $ExportDir "wheelhouse"
 $SbomDir = Join-Path $ExportDir "sbom"
-$ManifestPath = Join-Path $ExportDir "release-manifest.json"
 $ArchivePath = "$ExportDir.tar"
 
 # Clean-dir check: refuse to reuse a non-empty export directory or overwrite an archive
@@ -140,15 +142,26 @@ if (Test-Path -LiteralPath $ArchivePath) { throw "Archive already exists: $Archi
 if ($SbomTool -eq "auto") {
     $SbomTool = if (Get-Command syft -ErrorAction SilentlyContinue) { "syft" } else { "docker" }
 }
+# Fail closed before any work: a release is never produced without its SBOMs.
+$SbomCommand = if ($SbomTool -eq "syft") { "syft" } else { "docker" }
+if (-not (Get-Command $SbomCommand -ErrorAction SilentlyContinue)) {
+    throw "SBOM generator unavailable ($SbomTool needs '$SbomCommand' on PATH); CycloneDX SBOMs are required"
+}
+$SbomLabel = if ($SbomTool -eq "syft") { "syft" } else { "syft-container" }
 
 if ($DryRun) {
     Write-Host "DRY RUN - nothing will be pulled, saved or written." -ForegroundColor Yellow
     Write-Host "Archive : $ArchivePath"
     Write-Host "Images  :"; $Images | ForEach-Object { Write-Host "  $_" }
     Write-Host "Chart   : $ChartDir"
-    Write-Host "SBOMs   : $SbomTool"
-    & $Python $Helper pubkey --key $ReleaseSigningKey --out ([IO.Path]::GetTempFileName()) | Out-Null
-    Assert-LastExit "release key check"
+    Write-Host "SBOMs   : $SbomTool (CycloneDX JSON, required)"
+    $TempPub = [IO.Path]::GetTempFileName()
+    try {
+        & $Python $Helper pubkey --key $ReleaseSigningKey --out $TempPub | Out-Null
+        Assert-LastExit "release key check"
+    } finally {
+        Remove-Item -LiteralPath $TempPub -Force -ErrorAction SilentlyContinue
+    }
     Write-Host "Inputs valid." -ForegroundColor Green
     return
 }
@@ -176,7 +189,10 @@ function Invoke-Sbom([string]$Source, [string]$OutFile, [string]$MountDir) {
                 $SyftImage $src -o "cyclonedx-json=/out/$leaf" -q
             Assert-LastExit "syft (container) $Source"
         }
-        "none" { }
+        default { throw "Unknown SBOM tool: $SbomTool" }
+    }
+    if (-not (Test-Path -LiteralPath $OutFile) -or (Get-Item -LiteralPath $OutFile).Length -eq 0) {
+        throw "SBOM was not produced: $OutFile"
     }
 }
 
@@ -218,47 +234,37 @@ Copy-Item -LiteralPath (Join-Path $DeployDir ".env.example") -Destination $Expor
 Copy-Item -Recurse -LiteralPath (Join-Path $DeployDir "postgres") -Destination $ExportDir
 Copy-Item -Recurse -LiteralPath (Join-Path $DeployDir "minio-bootstrap") -Destination $ExportDir
 New-Item -ItemType Directory -Path (Join-Path $ExportDir "scripts") | Out-Null
-foreach ($Script in @("init_secrets.py", "airgap_bundle.py")) {
-    Copy-Item -LiteralPath (Join-Path $DeployDir "scripts/$Script") -Destination (Join-Path $ExportDir "scripts")
-}
+# init_secrets.py runs inside the API image, only after the bundle has been verified.
+# airgap_bundle.py is build-host tooling and is deliberately NOT shipped: installers
+# never trust a verifier that arrives inside the archive they are verifying.
+Copy-Item -LiteralPath (Join-Path $DeployDir "scripts/init_secrets.py") -Destination (Join-Path $ExportDir "scripts")
 foreach ($Doc in @("install_airgap.ps1", "install_airgap.sh", "AIRGAP_INSTALL.md")) {
     Copy-Item -LiteralPath (Join-Path $DeployDir $Doc) -Destination $ExportDir
 }
 Copy-Item -LiteralPath $ImageLock -Destination (Join-Path $ExportDir "images.lock.json")
 
-# release.env: the digest-pinned image variables for deploy/.env on the target.
-$EnvLines = @("# PetroVault-QA $Version - digest-pinned images (append to .env)")
+# release.env: the digest-pinned image variables for deploy/.env on the target
+# (PV_<NAME>_IMAGE_REPO + PV_<NAME>_IMAGE_DIGEST; Compose appends @sha256: itself).
+$EnvLines = @("# PetroVault-QA $Version - digest-pinned images (merged into .env by the installer)")
 foreach ($p in $Lock.services.PSObject.Properties) {
     $var = switch ($p.Name) {
         "api" { "PV_API_IMAGE" } "worker" { "PV_WORKER_IMAGE" } "frontend" { "PV_FRONTEND_IMAGE" }
         "minio-bootstrap" { "PV_MINIO_BOOTSTRAP_IMAGE" } "postgres" { "PV_POSTGRES_IMAGE" }
         "redis" { "PV_REDIS_IMAGE" } "minio" { "PV_MINIO_IMAGE" } default { $null }
     }
-    if ($var) { $EnvLines += "$var=$($p.Value)" }
+    if (-not $var) { continue }
+    if ($p.Value -cnotmatch $DigestRef) { throw "Image not digest-pinned: $($p.Value)" }
+    $at = $p.Value.LastIndexOf("@sha256:")
+    $EnvLines += "${var}_REPO=$($p.Value.Substring(0, $at))"
+    $EnvLines += "${var}_DIGEST=$($p.Value.Substring($at + 8))"
 }
 Set-Content -LiteralPath (Join-Path $ExportDir "release.env") -Value ($EnvLines -join "`n") -Encoding ascii -NoNewline
 
 # ------------------- signed SHA-256 release manifest over every bundle file
-$Entries = Get-ChildItem -Recurse -File -LiteralPath $ExportDir |
-    Where-Object { $_.FullName -ne $ManifestPath } |
-    Sort-Object { [IO.Path]::GetRelativePath($ExportDir, $_.FullName).Replace("\", "/") } -CaseSensitive |
-    ForEach-Object {
-        [ordered]@{
-            path   = [IO.Path]::GetRelativePath($ExportDir, $_.FullName).Replace("\", "/")
-            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
-            bytes  = $_.Length
-        }
-    }
-[ordered]@{
-    version    = $Version
-    product    = "petrovault-qa"
-    images     = $Images
-    sbom       = $SbomTool
-    files      = @($Entries)
-} | ConvertTo-Json -Depth 5 | Out-File -FilePath $ManifestPath -Encoding ascii
-& $Python $Helper sign --key $ReleaseSigningKey --in $ManifestPath --out "$ManifestPath.sig"
-Assert-LastExit "sign release manifest"
-& $Python $Helper check --bundle $ExportDir;                 Assert-LastExit "self-check bundle"
+# `seal` refuses to sign unless the CycloneDX SBOM of every image and of the wheelhouse
+# is present and valid, writes the canonical manifest, signs it and self-checks.
+& $Python $Helper seal --bundle $ExportDir --key $ReleaseSigningKey --version $Version --sbom-tool $SbomLabel
+Assert-LastExit "seal (SBOM gate + sign + self-check) release manifest"
 
 # -------------------------------------------- final archive (deterministic)
 if (-not $env:SOURCE_DATE_EPOCH) {
@@ -275,10 +281,15 @@ $ArchiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ArchivePath).Hash.T
 "$ArchiveHash  $ExportName.tar" | Out-File -FilePath "$ArchivePath.sha256" -Encoding ascii
 $Fingerprint = & $Python $Helper pubkey --key $ReleaseSigningKey --out (Join-Path $OutputPath "$ExportName.release-signing.pub.pem")
 Assert-LastExit "export release public key"
+# The trusted installers travel out-of-band with the key (never run from the archive).
+foreach ($Installer in @("install_airgap.ps1", "install_airgap.sh")) {
+    Copy-Item -LiteralPath (Join-Path $DeployDir $Installer) -Destination (Join-Path $OutputPath "$ExportName.$Installer")
+}
 
 if (-not $KeepStaging) { Remove-Item -Recurse -Force -LiteralPath $ExportDir }
 
 Write-Host "`nExport complete! ($([int]((Get-Date) - $StartedAt).TotalSeconds)s)" -ForegroundColor Green
 Write-Host "Archive : $ArchivePath" -ForegroundColor Cyan
 Write-Host "SHA-256 : $ArchiveHash" -ForegroundColor Cyan
-Write-Host "Signer  : $Fingerprint (deliver $ExportName.release-signing.pub.pem out-of-band)" -ForegroundColor Cyan
+Write-Host "Signer  : $Fingerprint" -ForegroundColor Cyan
+Write-Host "Deliver out-of-band: $ExportName.release-signing.pub.pem, $ExportName.install_airgap.ps1/.sh" -ForegroundColor Cyan

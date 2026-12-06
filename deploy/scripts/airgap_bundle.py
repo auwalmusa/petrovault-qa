@@ -3,12 +3,27 @@ install scripts. Standard library + ``cryptography`` only; no network access.
 
 Subcommands::
 
+    seal       --bundle DIR --key ed25519.pem --version V --sbom-tool NAME
+               write release-manifest.json over every bundle file (canonical layout),
+               refuse unless every required CycloneDX SBOM is present and valid, sign it
+               and self-check the result
     sign       --key ed25519.pem --in release-manifest.json --out release-manifest.json.sig
+               (refuses a manifest that fails the release policy, e.g. missing SBOMs)
     verify     --pub ed25519.pub.pem --in release-manifest.json --sig release-manifest.json.sig
     pubkey     --key ed25519.pem --out release-signing.pub.pem
     check      --bundle DIR [--pub release-signing.pub.pem]
-               signature (when --pub is given), then the SHA-256 of every listed file,
-               and rejection of any file present but not listed
+               signature (when --pub is given), the release policy, the SHA-256 of every
+               listed file, CycloneDX validity of the required SBOMs, and rejection of
+               any file present but not listed
+
+Build-host tooling only. The offline installers never run this file (it arrives inside
+the untrusted archive): they embed their own verifier and check the signature and
+every hash with the operator's trusted public key before anything is extracted or run.
+
+Release policy (mirrored by the installers): product ``petrovault-qa``; every image is
+``repository@sha256:<64 hex>``; every path is relative and made of ``[A-Za-z0-9._-]``
+segments (never ``.``/``..``); and ``sbom/sbom_<image>.json`` for every image plus
+``sbom/sbom_wheelhouse.json`` are listed (hence hash-verified) CycloneDX JSON documents.
     wheelhouse --dir WHEELHOUSE --lock requirements.lock
                every wheel's SHA-256 must appear in the hash-locked requirements file
     chart      --src deploy/helm/petrovault-qa --out DIR
@@ -46,6 +61,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 MANIFEST = "release-manifest.json"
 SIGNATURE = MANIFEST + ".sig"
+PRODUCT = "petrovault-qa"
+WHEELHOUSE_SBOM = "sbom/sbom_wheelhouse.json"
+DIGEST_REF = re.compile(
+    r"^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?[a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$")
+VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
 _CHART_IGNORE = re.compile(r"(^|/)(ci/|\.helmignore$|.*\.(swp|bak|tmp)$|\.DS_Store$)")
 _EXECUTABLE = (".sh", ".ps1", ".py")
 
@@ -56,6 +78,114 @@ def sha256_file(path: Path) -> str:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+# ------------------------------------------------------------------ release policy
+
+
+def safe_name(image: str) -> str:
+    """File-name form of an image reference (``images/<name>.tar``, ``sbom/sbom_<name>.json``)."""
+    return re.sub(r"[:/@]", "_", image)
+
+
+def required_sboms(images: list[str]) -> list[str]:
+    return sorted([f"sbom/sbom_{safe_name(image)}.json" for image in images] + [WHEELHOUSE_SBOM])
+
+
+def is_safe_path(rel: str) -> bool:
+    parts = rel.split("/")
+    return all(_SEGMENT.match(p) and p not in (".", "..") for p in parts)
+
+
+def validate_manifest(manifest: object) -> list[str]:
+    """Structural release policy over a parsed manifest (no file access)."""
+    if not isinstance(manifest, dict):
+        return ["manifest is not a JSON object"]
+    problems: list[str] = []
+    if manifest.get("product") != PRODUCT:
+        problems.append("manifest product is not petrovault-qa")
+    version = manifest.get("version")
+    if not isinstance(version, str) or not VERSION_RE.match(version):
+        problems.append("manifest version is invalid")
+    images = manifest.get("images")
+    if not isinstance(images, list) or not images or \
+            not all(isinstance(i, str) and DIGEST_REF.match(i) for i in images):
+        problems.append("manifest images must be a non-empty list of repository@sha256 refs")
+        images = []
+    files = manifest.get("files")
+    listed: dict[str, str] = {}
+    if not isinstance(files, list) or not files:
+        problems.append("manifest files must be a non-empty list")
+        files = []
+    for entry in files:
+        if not isinstance(entry, dict) or set(entry) != {"path", "sha256", "bytes"}:
+            problems.append("malformed file entry")
+            continue
+        rel, digest = entry["path"], entry["sha256"]
+        if not isinstance(rel, str) or not is_safe_path(rel) or rel in (MANIFEST, SIGNATURE):
+            problems.append(f"unsafe or reserved path: {rel!r}")
+        elif not isinstance(digest, str) or not SHA256_RE.match(digest):
+            problems.append(f"bad sha256 for {rel}")
+        elif not isinstance(entry["bytes"], int) or entry["bytes"] < 0:
+            problems.append(f"bad size for {rel}")
+        elif rel in listed:
+            problems.append(f"duplicate path: {rel}")
+        else:
+            listed[rel] = digest
+    required = required_sboms(images)
+    sbom = manifest.get("sbom")
+    if not isinstance(sbom, dict) or sbom.get("format") != "CycloneDX" \
+            or sbom.get("required") != required:
+        problems.append("manifest sbom must declare the CycloneDX SBOM of every image "
+                        "and of the wheelhouse")
+    problems += [f"required SBOM missing: {rel}" for rel in required if rel not in listed]
+    return problems
+
+
+def cyclonedx_problem(path: Path) -> str | None:
+    """None if ``path`` is a CycloneDX JSON document, else the reason it is not."""
+    try:
+        doc = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return f"SBOM is not readable JSON: {path.name}"
+    if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX" \
+            or not isinstance(doc.get("specVersion"), str) \
+            or not isinstance(doc.get("components", []), list):
+        return f"SBOM is not CycloneDX JSON: {path.name}"
+    return None
+
+
+def render_manifest(version: str, images: list[str], sbom_tool: str,
+                    entries: list[dict[str, object]]) -> bytes:
+    """Canonical, line-oriented manifest (one file entry per line, ASCII).
+
+    The installers' OpenSSL fallback parses exactly this layout, so it is fixed here.
+    """
+    sbom = {"format": "CycloneDX", "tool": sbom_tool, "required": required_sboms(images)}
+    lines = ["{",
+             f'  "product": {json.dumps(PRODUCT)},',
+             f'  "version": {json.dumps(version)},',
+             f'  "images": {json.dumps(images)},',
+             f'  "sbom": {json.dumps(sbom)},',
+             '  "files": [']
+    rows = [json.dumps({"path": e["path"], "sha256": e["sha256"], "bytes": e["bytes"]})
+            for e in entries]
+    lines += [f"    {row}," for row in rows[:-1]] + [f"    {row}" for row in rows[-1:]]
+    lines += ["  ]", "}", ""]
+    return "\n".join(lines).encode("ascii")
+
+
+def _load_manifest(data: bytes) -> dict[str, object]:
+    try:
+        manifest = json.loads(data.decode("ascii"))
+    except ValueError:
+        raise SystemExit("release manifest is not ASCII JSON") from None
+    problems = validate_manifest(manifest)
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        raise SystemExit(f"release policy FAILED ({len(problems)} problem(s))")
+    assert isinstance(manifest, dict)  # nosec B101 - narrowed by validate_manifest
+    return manifest
 
 
 def _private_key(path: Path) -> Ed25519PrivateKey:
@@ -79,7 +209,9 @@ def fingerprint(key: Ed25519PublicKey) -> str:
 
 def cmd_sign(args: argparse.Namespace) -> int:
     key = _private_key(args.key)
-    signature = key.sign(args.input.read_bytes())
+    data = args.input.read_bytes()
+    _load_manifest(data)  # never sign a manifest that breaks the release policy
+    signature = key.sign(data)
     args.out.write_bytes(signature)
     print(f"signed {args.input.name} with {fingerprint(key.public_key())}")
     return 0
@@ -93,8 +225,8 @@ def cmd_pubkey(args: argparse.Namespace) -> int:
     return 0
 
 
-def _verify(pub: Path, data: bytes, signature: bytes) -> str:
-    key = _public_key(pub)
+def _verify(pub: Path | Ed25519PublicKey, data: bytes, signature: bytes) -> str:
+    key = pub if isinstance(pub, Ed25519PublicKey) else _public_key(pub)
     try:
         key.verify(signature, data)
     except InvalidSignature:
@@ -113,14 +245,14 @@ def _bundle_files(root: Path) -> Iterator[str]:
             yield path.relative_to(root).as_posix()
 
 
-def cmd_check(args: argparse.Namespace) -> int:
-    root: Path = args.bundle
-    manifest_path = root / MANIFEST
-    data = manifest_path.read_bytes()
-    if args.pub is not None:
-        print("signature OK: " + _verify(args.pub, data, (root / SIGNATURE).read_bytes()))
-    manifest = json.loads(data.decode("utf-8-sig"))
-    listed = {entry["path"]: entry["sha256"] for entry in manifest["files"]}
+def check_bundle(root: Path, pub: Path | Ed25519PublicKey | None) -> int:
+    data = (root / MANIFEST).read_bytes()
+    if pub is not None:
+        print("signature OK: " + _verify(pub, data, (root / SIGNATURE).read_bytes()))
+    manifest = _load_manifest(data)
+    files = manifest["files"]
+    assert isinstance(files, list)  # nosec B101 - narrowed by validate_manifest
+    listed = {entry["path"]: entry["sha256"] for entry in files}
     problems: list[str] = []
     for rel in _bundle_files(root):
         if rel in (MANIFEST, SIGNATURE):
@@ -134,11 +266,49 @@ def cmd_check(args: argparse.Namespace) -> int:
             problems.append(f"hash mismatch: {rel}")
     present = set(_bundle_files(root))
     problems += [f"missing file: {rel}" for rel in listed if rel not in present]
+    images = manifest["images"]
+    assert isinstance(images, list)  # nosec B101 - narrowed by validate_manifest
+    for rel in required_sboms(images):
+        if rel in present and not problems:
+            problem = cyclonedx_problem(root / rel)
+            if problem:
+                problems.append(problem)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         raise SystemExit(f"bundle verification FAILED ({len(problems)} problem(s))")
     print(f"bundle OK: {len(listed)} files verified (version {manifest.get('version')})")
     return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    return check_bundle(args.bundle, args.pub)
+
+
+def cmd_seal(args: argparse.Namespace) -> int:
+    root: Path = args.bundle
+    lock = json.loads((root / "images.lock.json").read_text("utf-8-sig"))
+    images = [str(i) for i in lock["images"]]
+    for rel in required_sboms(images):  # fail closed before anything is signed
+        if not (root / rel).is_file():
+            raise SystemExit(f"required SBOM missing: {rel} - refusing to sign")
+        problem = cyclonedx_problem(root / rel)
+        if problem:
+            raise SystemExit(problem + " - refusing to sign")
+    entries: list[dict[str, object]] = []
+    for rel in _bundle_files(root):
+        if rel in (MANIFEST, SIGNATURE):
+            raise SystemExit(f"bundle already sealed: {rel}")
+        path = root / rel
+        if path.is_symlink() or not is_safe_path(rel):
+            raise SystemExit(f"refusing to seal unsafe entry: {rel}")
+        entries.append({"path": rel, "sha256": sha256_file(path), "bytes": path.stat().st_size})
+    data = render_manifest(args.version, images, args.sbom_tool, entries)
+    _load_manifest(data)
+    key = _private_key(args.key)
+    (root / MANIFEST).write_bytes(data)
+    (root / SIGNATURE).write_bytes(key.sign(data))
+    print(f"sealed {len(entries)} files with {fingerprint(key.public_key())}")
+    return check_bundle(root, key.public_key())
 
 
 def cmd_wheelhouse(args: argparse.Namespace) -> int:
@@ -226,6 +396,12 @@ def cmd_chart(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("seal")
+    p.add_argument("--bundle", type=Path, required=True)
+    p.add_argument("--key", type=Path, required=True)
+    p.add_argument("--version", required=True)
+    p.add_argument("--sbom-tool", required=True)
+    p.set_defaults(func=cmd_seal)
     p = sub.add_parser("sign")
     p.add_argument("--key", type=Path, required=True)
     p.add_argument("--in", dest="input", type=Path, required=True)

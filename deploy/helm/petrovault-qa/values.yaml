@@ -83,6 +83,15 @@ minioBootstrap:
     limits: {cpu: 500m, memory: 256Mi}
     requests: {cpu: 50m, memory: 64Mi}
 
+# Start-up gate on api/worker/scheduler pods (initContainer wait-for-bootstrap): wait for
+# the exact Alembic head of the pod's image and the MinIO bootstrap before starting.
+bootstrapGate:
+  timeoutSeconds: 1800                # > migrations.activeDeadlineSeconds + minio bootstrap
+  intervalSeconds: 5
+  resources:
+    limits: {cpu: 250m, memory: 256Mi}
+    requests: {cpu: 25m, memory: 128Mi}
+
 api:
   replicaCount: 2
   image:

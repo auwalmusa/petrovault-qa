@@ -42,11 +42,20 @@ petrovault-airgap-<v>/
 * Verification, Linux: **`python3`** (standard library only) is required; the Ed25519
   signature is checked with the `cryptography` package when it is installed, otherwise with
   `openssl pkeyutl` from **OpenSSL >= 3.0**. One of the two must be present.
-  `PV_AIRGAP_VERIFIER=cryptography|openssl` forces one (default `auto`).
+  `PV_AIRGAP_VERIFIER=auto` (default) prefers `cryptography` and falls back to `openssl`;
+  `PV_AIRGAP_VERIFIER=cryptography` or `=openssl` forces that tool with **no fallback** (an
+  explicit `openssl` runs OpenSSL even when `cryptography` is installed; either explicit
+  choice fails if its tool is missing). Windows: `-Verifier auto|python|openssl`, same rules.
 * Linux install directory: a **local POSIX filesystem** (ext4, xfs, ...). The bundle is
   promoted with `renameat2(RENAME_NOREPLACE)`; a filesystem without it - for example a
   Windows drive under `/mnt/c` in WSL (9p/drvfs) - is refused before anything is installed.
   Install onto a Windows drive with `install_airgap.ps1` on Windows instead.
+* Install directory ownership: it must not be a symlink (Windows: symlink, junction or
+  other reparse point). On Linux an existing install directory must also be owned by the
+  user running the installer and not be group- or world-writable (`chmod go-w`).
+  The installers defend against an untrusted archive, a concurrent install and an
+  interrupted run on a host you control; another local user with write or administrator
+  rights inside the install directory is outside that boundary.
 * Windows: PowerShell 7.4+ (members, hashes and JSON are checked with .NET; the signature
   with Python `cryptography` or OpenSSL 3).
 * ~15 GB free disk **on the install directory's filesystem** for the staged bundle plus
@@ -76,12 +85,16 @@ the same design in .NET. Both run the same phases, stopping at the first failure
    `FileShare.None`) and never reopen it by name: the checksum, the verification and the
    extraction all read that same handle;
 1. **verify before extracting anything**, reading the archive as data: the archive SHA-256
-   (when `.tar.sha256` is present); one top directory, regular files and directories only,
-   safe paths, no links; `release-manifest.json.sig` against the trusted public key (only
-   the manifest, at most 16 MiB, and its 64-byte signature are held in memory - every other
-   member is hashed as it streams past); the release policy (digest-pinned images, the
+   (when `.tar.sha256` is present; the sidecar is refused if larger than 4 KiB); one top
+   directory, regular files and directories only, safe paths, no links;
+   `release-manifest.json.sig` against the trusted public key; the release policy (digest-pinned images, the
    CycloneDX SBOM of every image and of the wheelhouse listed); exactly the signed files,
-   with the signed sizes and SHA-256;
+   with the signed sizes and SHA-256. Memory before the signature holds is bounded
+   explicitly: the `.tar.sha256` sidecar (<= 4 KiB), `release-manifest.json` (<= 16 MiB)
+   and its signature (exactly 64 bytes) are the only buffered contents; at most 10,000
+   archive members are accepted; and the Linux installer refuses any PAX/GNU extended
+   header block larger than 64 KiB (and global PAX headers and GNU sparse members) before
+   `tarfile` reads it. Every other member is hashed as it streams past;
 2. **stage privately on the target filesystem**: the install directory must be absent
    (it is created) or empty; the bundle is extracted from the same open handle into
    `<install-dir>/.pv-stage-<random>` (mode `0700`; on Windows readable only by you, SYSTEM
@@ -108,12 +121,20 @@ the same design in .NET. Both run the same phases, stopping at the first failure
    set exactly; then starts
    `docker compose -f docker-compose.prod.yml --env-file .env up -d --no-build --pull never`.
 
-**Cleanup.** One cleanup step owns every failure path (including Ctrl-C / SIGTERM; the
-Linux installer then exits 130 / 143): before promotion it deletes only the staging
+**Cleanup.** One cleanup step owns every failure path (including SIGHUP, Ctrl-C / SIGINT
+and SIGTERM; on Linux signals are deferred while a directory is created, renamed or removed
+together with the state that records it, and during the cleanup itself): before promotion it deletes only the staging
 directory; after promotion (for example a failed `docker load` or Compose check) it deletes
 only `<install-dir>/petrovault-airgap-<v>`; an install directory the run created is removed
 again if it is empty. A failed install therefore never leaves a half-prepared tree, and
-never touches anything it did not create. Exit status: 0 on success, 1 on any failure.
+never touches anything it did not create.
+
+| Exit status | `install_airgap.sh` (Linux) | `install_airgap.ps1` (Windows) |
+|-------------|-----------------------------|--------------------------------|
+| `0` | installed (and started unless `--no-start`) | installed (and started unless `-NoStart`) |
+| `1` | any verification, staging, promotion or Docker failure (cleaned up) | any failure (cleaned up) |
+| `129` / `130` / `143` | interrupted by `SIGHUP` / `SIGINT` / `SIGTERM` (128 + signal; cleaned up) | - |
+
 If phase 5 names an environment variable, `unset` it (PowerShell:
 `Remove-Item Env:<NAME>`) and run the installer again.
 

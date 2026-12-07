@@ -77,6 +77,8 @@ $ManifestName = "release-manifest.json"
 $SigName = "release-manifest.json.sig"
 $ManifestMaxBytes = 16MB
 $SigBytesExact = 64
+$SidecarMaxBytes = 4096          # optional <archive>.sha256
+$MaxArchiveMembers = 10000       # tar entries per archive
 # \z, not $: a trailing newline inside a JSON string must never satisfy a pattern.
 $DigestRef = '^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?[a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\z'
 $Segment = '^[A-Za-z0-9._-]+\z'
@@ -165,10 +167,12 @@ function Assert-NoDuplicateKey([Text.Json.JsonElement]$Element) {
     }
 }
 
-# Exactly one strict JSON document (strict UTF-8, no BOM, no trailing data, no duplicate
-# keys, no comments or trailing commas). The caller disposes the returned JsonDocument.
+# Exactly one strict RFC 8259 document (strict UTF-8, no UTF-8/UTF-16 BOM, no trailing
+# data, no duplicate keys, no comments, trailing commas or NaN/Infinity). The caller
+# disposes the returned JsonDocument.
 function Read-StrictJson([byte[]]$Bytes) {
-    if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) {
+    if (($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) -or
+        ($Bytes.Length -ge 2 -and (($Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) -or ($Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF)))) {
         throw "byte order mark"
     }
     $text = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes)
@@ -199,6 +203,7 @@ function Get-CycloneDxProblem([byte[]]$Bytes) {
         $spec = $p.GetString()
         $allowed = $CycloneDxComponentTypes[$spec]
         $n = [long]0
+        # integer 1..Int64.MaxValue (9223372036854775807): TryGetInt64 fails above it
         $p = Get-JsonProperty $root "version" $Kind::Number
         if ($null -eq $p -or $p.GetRawText() -cnotmatch '^[0-9]+\z' -or -not $p.TryGetInt64([ref]$n) -or $n -lt 1) {
             return "version is not an integer >= 1"
@@ -417,7 +422,14 @@ try {
 
     # -------------------------------------- Phase 1: verify the stream as data only
     if (Test-Path -LiteralPath $ShaFile) {
-        $expected = ((Get-Content -Raw -LiteralPath $ShaFile).Trim() -split '\s+')[0].ToLower()
+        # bounded read: at most 4 KiB (+1 byte to detect a larger file) ever reaches memory
+        $shaBuf = [byte[]]::new($SidecarMaxBytes + 1); $shaLen = 0
+        $shaStream = [IO.File]::OpenRead($ShaFile)
+        try {
+            while ($shaLen -lt $shaBuf.Length -and ($n = $shaStream.Read($shaBuf, $shaLen, $shaBuf.Length - $shaLen)) -gt 0) { $shaLen += $n }
+        } finally { $shaStream.Dispose() }
+        if ($shaLen -gt $SidecarMaxBytes) { throw "archive checksum file is larger than 4 KiB" }
+        $expected = (([Text.Encoding]::ASCII.GetString($shaBuf, 0, $shaLen).Trim() -split '\s+')[0]).ToLower()
         $actual = (Get-StreamHash $ArchiveStream).Hash
         if ($expected -ne $actual) { throw "archive checksum mismatch" }
         Write-Host "archive checksum OK"
@@ -428,9 +440,11 @@ try {
     $ArchiveDirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $ManifestBytes = $null; $SigBytes = $null
+    $MemberCount = 0
     $reader = [Formats.Tar.TarReader]::new($ArchiveStream, $true)
     try {
         while ($null -ne ($entry = $reader.GetNextEntry())) {
+            if (++$MemberCount -gt $MaxArchiveMembers) { throw "archive has more than $MaxArchiveMembers members" }
             $name = $entry.Name.TrimEnd("/")
             if ($null -eq $Top) {
                 if ($entry.EntryType -ne [Formats.Tar.TarEntryType]::Directory -or $name.Contains("/") -or
@@ -498,6 +512,10 @@ try {
         if ($parent) { [void][IO.Directory]::CreateDirectory($parent) }
         New-Item -ItemType Directory -Path $InstallDir | Out-Null
         $script:CreatedInstallDir = $true
+    }
+    # never stage through a symlink, junction or other reparse point (pre-existing or raced)
+    if ([IO.DirectoryInfo]::new($InstallDir).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Install directory is a symlink or reparse point: $InstallDir"
     }
     $script:Stage = Join-Path $InstallDir (".pv-stage-" + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(8)).ToLowerInvariant())
     New-PrivateDirectory $script:Stage
@@ -586,6 +604,7 @@ try {
     $script:FinalDest = $Bundle
     $script:Promoted = $true
     [IO.Directory]::Delete($script:Stage, $false)
+    $script:Stage = $null   # finally can never revisit a deleted staging path
     Write-Host "promoted the verified bundle to $Bundle"
 
     # ------------------------------ Phase 5: load images, confirm every digest resolves

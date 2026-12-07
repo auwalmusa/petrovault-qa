@@ -160,6 +160,10 @@ _CDX_TYPES_16 = _CDX_TYPES_15 + ("cryptographic-asset",)
 CYCLONEDX_COMPONENT_TYPES: dict[str, tuple[str, ...]] = {
     "1.4": _CDX_TYPES_14, "1.5": _CDX_TYPES_15, "1.6": _CDX_TYPES_16, "1.7": _CDX_TYPES_16}
 CYCLONEDX_SPEC_VERSIONS = tuple(CYCLONEDX_COMPONENT_TYPES)
+INT64_MAX = 9223372036854775807   # System.Text.Json TryGetInt64 bound (install_airgap.ps1)
+# RFC 8259 JSON text is UTF-8 without a byte order mark; json.loads(bytes) would otherwise
+# auto-detect UTF-16/32 and strip a UTF-8 BOM, unlike the installers.
+_BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
 
 
 def cyclonedx_doc_problem(doc: object) -> str | None:
@@ -171,7 +175,8 @@ def cyclonedx_doc_problem(doc: object) -> str | None:
         return "specVersion is not one of " + ", ".join(CYCLONEDX_SPEC_VERSIONS)
     allowed = CYCLONEDX_COMPONENT_TYPES[spec]
     version = doc.get("version")
-    if type(version) is not int or version < 1:  # bool is an int subclass: excluded
+    # bool is an int subclass: excluded; floats excluded; bounds as Int64 in .NET
+    if type(version) is not int or not 1 <= version <= INT64_MAX:
         return "version is not an integer >= 1"
     if not isinstance(doc.get("metadata"), dict):
         return "metadata is not an object"
@@ -198,11 +203,25 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return out
 
 
+def _no_constant(name: str) -> object:
+    raise ValueError(f"non-standard JSON constant {name}")
+
+
+def strict_json_bytes(raw: bytes) -> object:
+    """Exactly one RFC 8259 document: UTF-8 without a BOM, no duplicate keys, no trailing
+    data, no NaN/Infinity (the same rules as both installers)."""
+    if raw.startswith(_BOMS):
+        raise ValueError("byte order mark")
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys,
+                      parse_constant=_no_constant)
+
+
 def cyclonedx_problem(path: Path) -> str | None:
     """None if ``path`` is ONE strict CycloneDX JSON document (as the installers require:
-    no duplicate keys, no trailing data), else the reason it is not."""
+    UTF-8 without BOM, no duplicate keys, no NaN/Infinity, no trailing data), else the
+    reason it is not."""
     try:
-        doc = json.loads(path.read_bytes(), object_pairs_hook=_no_duplicate_keys)
+        doc = strict_json_bytes(path.read_bytes())
     except (OSError, ValueError):
         return f"SBOM is not readable JSON: {path.name}"
     problem = cyclonedx_doc_problem(doc)

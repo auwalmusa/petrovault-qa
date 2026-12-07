@@ -591,6 +591,9 @@ exit $rc
 _PRE_TARGET = {
     "empty": 'mkdir "$R/install"\n',
     "nonempty": 'mkdir "$R/install" && printf keep > "$R/install/keep"\n',
+    "group-writable": 'mkdir "$R/install" && chmod 0775 "$R/install"\n',
+    "world-writable": 'mkdir "$R/install" && chmod 0757 "$R/install"\n',
+    "symlink": 'mkdir "$R/real" && ln -s "$R/real" "$R/install"\n',
 }
 IMAGE_ENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*_IMAGE(_REPO|_DIGEST)?$")
 
@@ -716,6 +719,52 @@ def test_installer_refuses_a_non_empty_install_dir_and_leaves_it_alone(
     assert result.returncode != 0 and "not empty" in output.lower(), output
     assert not log.exists()
     _assert_untouched(kind, target, "nonempty")
+
+
+@needs_linux
+@pytest.mark.parametrize(("pre", "problem"), [
+    ("group-writable", "is group- or world-writable (mode 0o775)"),
+    ("world-writable", "is group- or world-writable (mode 0o757)"),
+    ("symlink", "is not a directory (or is a symlink)"),
+])
+def test_sh_refuses_an_unsafe_existing_install_dir(pre: str, problem: str,
+                                                   tmp_path: Path) -> None:
+    """A pre-existing INSTALL_DIR that is a symlink (O_NOFOLLOW) or group/world-writable
+    is refused before any staging directory is created inside it."""
+    release = Release(tmp_path)
+    result, log, target = _run_installer("sh", "auto", release, release.sealed_archive(),
+                                         pre_target=pre)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "install directory " + problem in output, output
+    assert "FAILED (nothing installed)" in output and "promoted" not in result.stdout
+    assert not log.exists()
+    if pre != "symlink":   # left exactly as it was: empty, no .pv-stage-*
+        assert target.is_dir() and list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("kind", [pytest.param("sh", marks=needs_linux),
+                                  pytest.param("ps1", marks=needs_pwsh)])
+@pytest.mark.parametrize(("size", "accepted"), [(4096, True), (4097, False)],
+                         ids=["4096-accepted", "4097-refused"])
+def test_installer_bounds_the_checksum_sidecar_to_4_kib(kind: str, size: int, accepted: bool,
+                                                        tmp_path: Path) -> None:
+    """The optional ARCHIVE.sha256 is read with a hard 4 KiB cap before anything is held
+    in memory: a correct sidecar of 4096 bytes passes, one byte more is refused."""
+    release = Release(tmp_path)
+    archive = release.sealed_archive()
+    line = f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n".encode()
+    Path(f"{archive}.sha256").write_bytes(line + b" " * (size - len(line)))
+    result, log, target = _run_installer(kind, "auto", release, archive)
+    output = result.stdout + result.stderr
+    if accepted:
+        assert result.returncode == 0, output
+        assert "archive checksum OK" in result.stdout
+    else:
+        assert result.returncode == 1, output
+        assert "archive checksum file is larger than 4 KiB" in output, output
+        assert "archive checksum OK" not in output
+        assert not log.exists() and not target.exists()
 
 
 # ------------------------------------------- CRLF bundle text files (T-20 regression)
@@ -998,12 +1047,15 @@ def test_sh_verifier_opens_the_archive_once_and_streams_it() -> None:
     _, python = _sh_parts()
     assert python.count("open(archive") == 1 and 'open(archive, "rb")' in python
     calls = re.findall(r"tarfile\.open\([^)]*\)", python)
-    assert calls == ['tarfile.open(fileobj=fh, mode="r|")'] * 2, calls
+    assert calls == ['tarfile.open(fileobj=fh, mode="r|", tarinfo=BoundedTarInfo)'], calls
+    assert python.count("tar = open_tar_stream(fh)") == 2   # verify pass, extract pass
     assert "getmembers" not in python
     assert "fh.seek(0)" in python.split("def phase2_extract(", 1)[1].split("\ndef ", 1)[0]
     phase1 = python.split("def phase1(", 1)[1].split("\ndef ", 1)[0]
     assert "MANIFEST_MAX" in phase1 and "SIG_BYTES" in phase1
     assert "MANIFEST_MAX = 16 << 20" in python and "SIG_BYTES = 64" in python
+    assert "SIDECAR_MAX = 4096" in python and "EXT_HEADER_MAX = 64 << 10" in python
+    assert "MAX_ARCHIVE_MEMBERS = 10000" in python
 
 
 def test_sh_verifier_runs_the_six_phases_in_order_with_one_cleanup_owner() -> None:
@@ -1029,8 +1081,16 @@ def test_sh_verifier_runs_the_six_phases_in_order_with_one_cleanup_owner() -> No
     assert "RENAME_NOREPLACE) == 0" in python and "AT_FDCWD, RENAME_NOREPLACE = -100, 1" in python
     for code in ("EEXIST", "EINVAL", "ENOSYS"):
         assert f"errno.{code}" in phase4
-    # signals end through SystemExit(128 + n), so finally still runs
+    # signals end through SystemExit(128 + n), so finally still runs; every state
+    # transition and the whole cleanup run with SIGHUP/SIGINT/SIGTERM blocked
     assert "raise SystemExit(128 + signum)" in python
+    assert "signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)" in python
+    assert "signal.pthread_sigmask(signal.SIG_SETMASK, previous)" in python
+    assert prepare.count("with block_signals():") == 2   # created_target, stage
+    assert phase4.index("with block_signals():") < phase4.index("renameat2_noreplace(") \
+        < phase4.index('state["promoted"] = True') < phase4.index('state["stage"] = None')
+    assert ("with block_signals():   # a signal can never interrupt the rollback itself\n"
+            "            cleanup(state)") in main
     assert '("SIGHUP", "SIGINT", "SIGTERM")' in python
 
 
@@ -1043,6 +1103,9 @@ _ADVERSARIAL_JSON: dict[str, tuple[bytes, bool]] = {   # raw -> accepted by stri
     "trailing-bracket": (b'{"a": 1} ]', False),
     "nan": (b'{"a": NaN}', False),
     "bom": (b'\xef\xbb\xbf{"a": 1}', False),
+    "utf16-le-bom": (b"\xff\xfe" + '{"a": 1}'.encode("utf-16-le"), False),
+    "utf16-be-bom": (b"\xfe\xff" + '{"a": 1}'.encode("utf-16-be"), False),
+    "infinity": (b'{"a": -Infinity}', False),
     "not-utf8": (b'{"a": "\xff"}', False),
 }
 
@@ -1428,6 +1491,60 @@ def test_cyclonedx_rules_are_identical_in_exporter_and_installers() -> None:
     assert '$CdxTypes16 = $CdxTypes15 + @("cryptographic-asset")' in PS1_TEXT
 
 
+def _cdx_text(version: str = "1", metadata: str = "{}") -> str:
+    return (f'{{"bomFormat": "CycloneDX", "specVersion": "1.6", "version": {version}, '
+            f'"metadata": {metadata}, "components": [{{"type": "library", "name": "pkg"}}]}}')
+
+
+# raw SBOM bytes -> accepted by every CycloneDX validator (RFC 8259 + Int64 version)
+_CDX_ENCODINGS: dict[str, tuple[bytes, bool]] = {
+    "valid": (_cdx_text().encode(), True),
+    "version-int64-max": (_cdx_text("9223372036854775807").encode(), True),
+    "version-2pow63": (_cdx_text(str(2**63)).encode(), False),
+    "version-float": (_cdx_text("1.0").encode(), False),
+    "version-exponent": (_cdx_text("1e0").encode(), False),
+    "version-true": (_cdx_text("true").encode(), False),
+    "nan": (_cdx_text(metadata='{"score": NaN}').encode(), False),
+    "infinity": (_cdx_text(metadata='{"score": Infinity}').encode(), False),
+    "minus-infinity": (_cdx_text(metadata='{"score": -Infinity}').encode(), False),
+    "utf8-bom": (b"\xef\xbb\xbf" + _cdx_text().encode(), False),
+    "utf16-le-bom": (b"\xff\xfe" + _cdx_text().encode("utf-16-le"), False),
+    "utf16-be-bom": (b"\xfe\xff" + _cdx_text().encode("utf-16-be"), False),
+    "utf16-le-no-bom": (_cdx_text().encode("utf-16-le"), False),
+}
+
+
+@needs_pwsh
+def test_cyclonedx_validators_agree_on_rfc8259_edge_cases(tmp_path: Path) -> None:
+    """airgap_bundle.py (exporter), install_airgap.sh and install_airgap.ps1 accept and
+    reject exactly the same bytes: no BOM, UTF-8 only, no NaN/Infinity, and an integer
+    version in 1..Int64.MaxValue."""
+    helper_ns = _load_module("airgap_bundle_rfc8259_under_test", HELPER)
+    embedded = _sh_namespace()
+    files = []
+    for case, (raw, _) in sorted(_CDX_ENCODINGS.items()):
+        path = tmp_path / f"{case}.json"
+        path.write_bytes(raw)
+        files.append(str(path))
+    body = _ps1_functions("Assert-NoDuplicateKey", "Read-StrictJson", "Get-JsonProperty",
+                          "Get-CycloneDxProblem") + r"""
+foreach ($f in $args) {
+    $problem = Get-CycloneDxProblem ([IO.File]::ReadAllBytes($f))
+    "$([IO.Path]::GetFileNameWithoutExtension($f))=$(if ($problem) { 'REJECTED' } else { 'ACCEPTED' })"
+}
+"""
+    result = _pwsh_script(tmp_path, body, *files)
+    ps1 = dict(line.split("=", 1) for line in result.stdout.split() if "=" in line)
+    for case, (raw, ok) in sorted(_CDX_ENCODINGS.items()):
+        verdicts = {
+            "airgap_bundle.py": helper_ns.cyclonedx_problem(tmp_path / f"{case}.json") is None,
+            "install_airgap.sh": embedded["cyclonedx_problem"](raw) is None,
+            "install_airgap.ps1": ps1.get(case) == "ACCEPTED",
+        }
+        assert case in ps1, result.stdout + result.stderr
+        assert verdicts == dict.fromkeys(verdicts, ok), (case, verdicts)
+
+
 def _load_module(name: str, path: Path) -> Any:
     import importlib.util
     spec = importlib.util.spec_from_file_location(name, path)
@@ -1473,6 +1590,29 @@ def phase3(state, top, *args):
 ns["phase3"] = phase3
 if mode == "einval":
     ns["renameat2_noreplace"] = lambda src, dst: errno.EINVAL
+if mode == "sigrename":
+    real_rename, real_phase4, real_on_signal = (
+        ns["renameat2_noreplace"], ns["phase4"], ns["_on_signal"])
+    states = []
+
+    def phase4(state, top):
+        states.append(state)
+        return real_phase4(state, top)
+
+    def renameat2_noreplace(src, dst):
+        err = real_rename(src, dst)
+        seen["renamed"] = err
+        os.kill(os.getpid(), signal.SIGTERM)   # lands right after the real rename
+        return err
+
+    def on_signal(signum, frame):   # what cleanup will see when the signal is handled
+        st = states[0]
+        seen["at_signal"] = {"promoted": st["promoted"], "stage": st["stage"],
+                             "final_exists": bool(st["final"]) and os.path.isdir(st["final"])}
+        return real_on_signal(signum, frame)
+
+    ns["phase4"], ns["renameat2_noreplace"], ns["_on_signal"] = (
+        phase4, renameat2_noreplace, on_signal)
 if mode == "ok":
     ns["phase5"] = lambda bundle, *a: seen.__setitem__(
         "target_in_phase5", sorted(os.listdir(os.path.dirname(bundle))))
@@ -1548,10 +1688,13 @@ def test_sh_promotion_fails_closed_without_rename_noreplace(tmp_path: Path) -> N
 
 @pytest.mark.skipif(os.name != "nt" or POSIX is None, reason="needs a Windows drive in WSL")
 def test_sh_promotion_on_a_windows_drive_fails_closed_for_real(tmp_path: Path) -> None:
-    """Real renameat2 on /mnt/c (9p/drvfs): EINVAL -> fail closed, nothing left behind."""
+    """A real Windows drive under /mnt/c (9p/drvfs) fails closed with nothing left behind:
+    without drvfs metadata every directory reports mode 0777, so the install-directory
+    permission check refuses it; with metadata, renameat2 does (EINVAL)."""
     report, output = _inproc(tmp_path, "drvfs")
     assert report["rc"] == 1
-    assert "atomic no-replace rename" in output and "EINVAL" in output, output
+    assert ("atomic no-replace rename" in output and "EINVAL" in output) or \
+        "install directory is group- or world-writable (mode 0o777)" in output, output
     assert report["target"] is None
 
 
@@ -1561,6 +1704,21 @@ def test_sh_signal_runs_the_single_cleanup_and_exits_128_plus_signal(tmp_path: P
     assert report["rc"] == 143, output
     assert "FAILED (nothing installed)" in output
     assert report["target"] is None, "staging or the created install dir survived SIGTERM"
+
+
+@needs_linux
+def test_sh_signal_right_after_rename_is_deferred_until_promotion_is_recorded(
+        tmp_path: Path) -> None:
+    """SIGTERM arrives the instant renameat2 has moved the bundle into place. It is held
+    (pthread_sigmask) until promoted=True and stage=None are recorded, so the single
+    cleanup deletes the promoted bundle instead of leaving it behind as if installed."""
+    report, output = _inproc(tmp_path, "sigrename")
+    assert report["rc"] == 143, output
+    seen = report["seen"]
+    assert seen["renamed"] == 0, output
+    assert seen["at_signal"] == {"promoted": True, "stage": None, "final_exists": True}
+    assert "removed incomplete install" in output and "FAILED (promoted tree removed)" in output
+    assert report["target"] is None, "the promoted bundle (or the install dir) survived"
 
 
 # ------------------------------------------------- install_airgap.ps1 static/function
@@ -1977,4 +2135,3 @@ def test_helm_rollback_hook_misconfiguration_fails_closed(extra: list[str],
     result = _helm("template", "pv", "{chart}", "-f", "{ci}", *extra)
     assert result.returncode != 0
     assert message in result.stderr, result.stderr
-

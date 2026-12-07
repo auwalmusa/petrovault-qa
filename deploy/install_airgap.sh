@@ -50,12 +50,15 @@ command -v python3 >/dev/null 2>&1 || {
 }
 # The verifier below is a single-quoted shell word: it never contains a single quote.
 exec python3 -I -c '
-import base64, ctypes, ctypes.util, errno, hashlib, json, os, re, secrets, shutil, signal
+import base64, contextlib, ctypes, ctypes.util, errno, hashlib, json, os, re, secrets, shutil, signal
 import stat, subprocess, sys, tarfile, tempfile
 
 MANIFEST, SIG, PRODUCT = "release-manifest.json", "release-manifest.json.sig", "petrovault-qa"
 MANIFEST_MAX = 16 << 20
 SIG_BYTES = 64
+SIDECAR_MAX = 4096            # optional ARCHIVE.sha256
+EXT_HEADER_MAX = 64 << 10     # one PAX/GNU extended header block
+MAX_ARCHIVE_MEMBERS = 10000   # tar headers (members and extended headers) per archive
 DIGEST = re.compile(r"[a-z0-9][a-z0-9._/-]*(:[0-9]+)?[a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}")
 VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}")
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -68,6 +71,8 @@ _TYPES_15 = _TYPES_14 + ("platform", "device-driver", "machine-learning-model", 
 _TYPES_16 = _TYPES_15 + ("cryptographic-asset",)
 COMPONENT_TYPES = {"1.4": _TYPES_14, "1.5": _TYPES_15, "1.6": _TYPES_16, "1.7": _TYPES_16}
 SPEC_VERSIONS = tuple(COMPONENT_TYPES)
+INT64_MAX = 9223372036854775807   # System.Text.Json TryGetInt64 bound (install_airgap.ps1)
+BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")   # UTF-8, UTF-16 LE/BE
 # SubjectPublicKeyInfo DER prefix of an Ed25519 key (RFC 8410): 12 bytes + 32-byte key.
 ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
 AT_FDCWD, RENAME_NOREPLACE = -100, 1
@@ -84,6 +89,25 @@ def fail(msg):
 
 def say(msg):
     print(msg, flush=True)
+
+
+SIGNALS = tuple(getattr(signal, n) for n in ("SIGHUP", "SIGINT", "SIGTERM") if hasattr(signal, n))
+
+
+@contextlib.contextmanager
+def block_signals():
+    """Defer SIGHUP/SIGINT/SIGTERM for one filesystem state transition: a rename, mkdir or
+    rmdir and the state flag that records it happen together, or not at all, as far as
+    cleanup can tell. The prior mask is restored on exit; a pending signal is delivered
+    then (its handler raises SystemExit after the state is consistent)."""
+    if not hasattr(signal, "pthread_sigmask"):
+        yield
+        return
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def safe(rel):
@@ -109,7 +133,10 @@ def _no_constant(name):
 
 
 def strict_json(raw, encoding="utf-8"):
-    """Exactly one JSON document (trailing data, duplicate keys, NaN/Infinity rejected)."""
+    """Exactly one RFC 8259 document: no BOM, strict decoding, no trailing data, no
+    duplicate keys, no NaN/Infinity."""
+    if raw.startswith(BOMS):
+        raise ValueError("byte order mark")
     return json.loads(raw.decode(encoding), object_pairs_hook=_no_duplicate_keys,
                       parse_constant=_no_constant)
 
@@ -124,7 +151,7 @@ def cyclonedx_problem(raw):
         return "bomFormat is not CycloneDX"
     if not isinstance(doc.get("specVersion"), str) or doc["specVersion"] not in COMPONENT_TYPES:
         return "specVersion is not one of " + ", ".join(SPEC_VERSIONS)
-    if type(doc.get("version")) is not int or doc["version"] < 1:
+    if type(doc.get("version")) is not int or not 1 <= doc["version"] <= INT64_MAX:
         return "version is not an integer >= 1"
     if not isinstance(doc.get("metadata"), dict):
         return "metadata is not an object"
@@ -277,6 +304,35 @@ def verified_manifest(data):
     return m, listed
 
 
+class BoundedTarInfo(tarfile.TarInfo):
+    """Bounds what tarfile reads BEFORE it yields a member (and before any signature is
+    checked): every PAX/GNU extended header block <= EXT_HEADER_MAX bytes, at most
+    MAX_ARCHIVE_MEMBERS headers in all, no global PAX header (it would accumulate across
+    members) and no GNU sparse map (its extension blocks are read without a limit)."""
+
+    def _proc_member(self, tar):
+        tar.pv_headers = getattr(tar, "pv_headers", 0) + 1
+        if tar.pv_headers > MAX_ARCHIVE_MEMBERS:
+            fail("archive has more than %d members" % MAX_ARCHIVE_MEMBERS)
+        if self.type == tarfile.XGLTYPE:
+            fail("archive has a global PAX header")
+        if self.type == tarfile.GNUTYPE_SPARSE:
+            fail("archive has a GNU sparse member")
+        if self.type in (tarfile.XHDTYPE, tarfile.SOLARIS_XHDTYPE, tarfile.GNUTYPE_LONGNAME,
+                         tarfile.GNUTYPE_LONGLINK) and self.size > EXT_HEADER_MAX:
+            fail("archive has a PAX/GNU extended header larger than 64 KiB")
+        return super()._proc_member(tar)
+
+    def _no_sparse(self, *_args):
+        fail("archive has a GNU sparse member")
+
+    _proc_sparse = _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _no_sparse
+
+
+def open_tar_stream(fh):
+    return tarfile.open(fileobj=fh, mode="r|", tarinfo=BoundedTarInfo)
+
+
 def expected_dirs(listed_paths):
     dirs = set()
     for rel in listed_paths:
@@ -292,9 +348,12 @@ def phase1(fh, pub_der, sig_mode, shafile):
     if shafile is not None:
         try:
             with open(shafile, "rb") as h:
-                expected = (h.read(4096).decode("ascii", "replace").split() or [""])[0].lower()
+                raw = h.read(SIDECAR_MAX + 1)
         except OSError:
             fail("archive checksum file is unreadable")
+        if len(raw) > SIDECAR_MAX:
+            fail("archive checksum file is larger than 4 KiB")
+        expected = (raw.decode("ascii", "replace").split() or [""])[0].lower()
         if digest_stream(fh)[0] != expected:
             fail("archive checksum mismatch")
         say("archive checksum OK")
@@ -302,7 +361,7 @@ def phase1(fh, pub_der, sig_mode, shafile):
     top, seen, dirs, hashed = None, set(), set(), {}
     data = sig = None
     try:
-        tar = tarfile.open(fileobj=fh, mode="r|")
+        tar = open_tar_stream(fh)
         with tar:
             for mem in tar:
                 name = mem.name[:-1] if mem.name.endswith("/") else mem.name
@@ -313,6 +372,8 @@ def phase1(fh, pub_der, sig_mode, shafile):
                 if name in seen:
                     fail("duplicate archive member: " + name)
                 seen.add(name)
+                if len(seen) > MAX_ARCHIVE_MEMBERS:
+                    fail("archive has more than %d members" % MAX_ARCHIVE_MEMBERS)
                 if name == top:
                     if not mem.isdir():
                         fail("unexpected archive layout")
@@ -362,25 +423,56 @@ def phase1(fh, pub_der, sig_mode, shafile):
     return top, data, sig, m, listed
 
 
+def open_private_dir(path, what):
+    """O_NOFOLLOW directory fd of PATH, which must be a real directory (not a symlink)
+    owned by this effective user and not group- or world-writable."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            fail("%s is not a directory (or is a symlink): %s" % (what, path))
+        raise
+    st = os.fstat(fd)
+    problem = None
+    if not stat.S_ISDIR(st.st_mode):
+        problem = "is not a directory (or is a symlink)"
+    elif st.st_uid != os.geteuid():
+        problem = "is not owned by the installing user (uid %d)" % os.geteuid()
+    elif st.st_mode & 0o022:
+        problem = "is group- or world-writable (mode %s)" % oct(st.st_mode & 0o777)
+    if problem:
+        os.close(fd)
+        fail("%s %s: %s" % (what, problem, path))
+    return fd
+
+
 def phase2_prepare(state):
-    """INSTALL_DIR absent or empty; a private staging directory inside it."""
+    """INSTALL_DIR absent or empty, owned by us, not group/world-writable; a private
+    staging directory inside it. Each mkdir and its state flag form one signal-free step."""
     target = state["target"]
-    if os.path.lexists(target):
-        if os.path.islink(target) or not os.path.isdir(target):
-            fail("install directory is not a directory: " + target)
-        if os.listdir(target):
-            fail("install directory is not empty: " + target)
-    else:
+    if not os.path.lexists(target):
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        try:
-            os.mkdir(target, 0o755)
-        except FileExistsError:
-            fail("install directory changed during verification: " + target)
-        state["created_target"] = True
-    stage = os.path.join(target, ".pv-stage-" + secrets.token_hex(8))
-    os.mkdir(stage, 0o700)
-    state["stage"] = stage
-    os.chmod(stage, 0o700)
+        with block_signals():
+            try:
+                os.mkdir(target, 0o755)
+            except FileExistsError:
+                fail("install directory changed during verification: " + target)
+            state["created_target"] = True
+    fd = open_private_dir(target, "install directory")
+    try:
+        if os.listdir(fd):
+            fail("install directory is not empty: " + target)
+        name = ".pv-stage-" + secrets.token_hex(8)
+        with block_signals():
+            os.mkdir(name, 0o700, dir_fd=fd)
+            state["stage"] = os.path.join(target, name)
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+            fail("staging directory was replaced: " + state["stage"])
+        os.chmod(name, 0o700, dir_fd=fd)   # exactly 0700 whatever the umask
+    finally:
+        os.close(fd)
 
 
 def phase2_extract(fh, state, top, data, sig, listed):
@@ -396,7 +488,7 @@ def phase2_extract(fh, state, top, data, sig, listed):
     written = set()
     fh.seek(0)
     try:
-        tar = tarfile.open(fileobj=fh, mode="r|")
+        tar = open_tar_stream(fh)
         with tar:
             for mem in tar:
                 name = mem.name[:-1] if mem.name.endswith("/") else mem.name
@@ -492,7 +584,13 @@ def renameat2_noreplace(src, dst):
 def phase4(state, top):
     src = os.path.join(state["stage"], top)
     dst = os.path.join(state["target"], top)
-    err = renameat2_noreplace(src, dst)
+    with block_signals():
+        err = renameat2_noreplace(src, dst)
+        if err == 0:
+            state["final"] = dst
+            state["promoted"] = True
+            os.rmdir(state["stage"])
+            state["stage"] = None   # cleanup can never revisit a deleted staging path
     if err in (errno.EEXIST, errno.ENOTEMPTY):
         fail("%s already exists (created by another process?) - it was left untouched" % dst)
     if err in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
@@ -502,9 +600,6 @@ def phase4(state, top):
              % errno.errorcode.get(err, err))
     if err:
         fail("could not promote the verified bundle into %s: %s" % (dst, os.strerror(err)))
-    state["final"] = dst
-    state["promoted"] = True
-    os.rmdir(state["stage"])
     say("promoted the verified bundle to " + dst)
     return dst
 
@@ -601,10 +696,11 @@ def cleanup(state):
             print("install_airgap: could not fully remove " + state["final"], file=sys.stderr)
         else:
             print("install_airgap: removed incomplete install " + state["final"], file=sys.stderr)
-        try:
-            os.rmdir(state["stage"])   # already gone unless that rmdir itself failed
-        except OSError:
-            pass
+        if state["stage"] is not None:   # set only if the post-rename rmdir failed
+            try:
+                os.rmdir(state["stage"])
+            except OSError:
+                pass
     elif state["stage"] is not None:
         shutil.rmtree(state["stage"], ignore_errors=True)
     if state["created_target"]:
@@ -653,10 +749,12 @@ def main(argv):
     except Exception as exc:  # noqa: BLE001 - reported without a traceback, then cleaned up
         print("install_airgap: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
     finally:
-        cleanup(state)
-        if not state["completed"]:
-            print("install_airgap: FAILED (%s)" % ("nothing installed" if not state["promoted"]
-                                                   else "promoted tree removed"), file=sys.stderr)
+        with block_signals():   # a signal can never interrupt the rollback itself
+            cleanup(state)
+            if not state["completed"]:
+                print("install_airgap: FAILED (%s)" % ("nothing installed" if not state["promoted"]
+                                                       else "promoted tree removed"),
+                      file=sys.stderr)
     return 1
 
 

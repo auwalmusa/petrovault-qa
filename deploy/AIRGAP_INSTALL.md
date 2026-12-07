@@ -59,7 +59,10 @@ pwsh .\petrovault-airgap-<v>.install_airgap.ps1 -Archive .\petrovault-airgap-<v>
      -ReleasePublicKey .\petrovault-airgap-<v>.release-signing.pub.pem -InstallDir C:\petrovault
 ```
 
-The installer, in this order, and stopping at the first failure:
+The installer opens the archive **once** (one Python file object, shell file descriptor 3
+for the OpenSSL verifier, or one .NET `FileStream` with `FileShare.None` on Windows) and
+never reopens it by name: the checksum, the verification and the extraction all read that
+same handle. Then, in this order, stopping at the first failure:
 
 1. checks the archive SHA-256 (when `.tar.sha256` is present);
 2. **before extracting anything**, reading the archive as data: verifies
@@ -67,16 +70,29 @@ The installer, in this order, and stopping at the first failure:
    (digest-pinned images, safe paths, the CycloneDX SBOM of every image and of the
    wheelhouse listed); checks the member list (one top directory, regular files and
    directories only, exactly the signed files); and verifies every member's SHA-256;
-3. extracts into an **empty** directory;
+3. extracts from the same open handle into an **empty** directory, checking each file's
+   SHA-256 against the signed manifest;
 4. re-verifies every file on disk (hashes, no unlisted/missing files, no links, SBOMs
-   are CycloneDX, `images.lock.json` pins exactly the signed images) — on any failure the
-   extracted tree is deleted and nothing is loaded;
+   pass the strict CycloneDX schema check — `bomFormat`, `specVersion` 1.4–1.7, integer
+   `version` ≥ 1, `metadata` object, `components` array of objects with a `name` and a
+   valid CycloneDX `type` — and `images.lock.json` pins exactly the signed images);
 5. `docker load`s every image and confirms every digest in `images.lock.json` resolves;
 6. writes `.env` from `.env.example` + `release.env`, and if `secrets/` is absent generates
    the local CA, TLS certificates, credentials, Redis ACL, Ed25519 keys and trusted JWKS by
    running `scripts/init_secrets.py` **inside the API image** (`--network none`);
-7. checks that `docker compose config --images` yields only `repository@sha256:<64 hex>`;
+7. refuses any `*_IMAGE`, `*_IMAGE_REPO` or `*_IMAGE_DIGEST` variable in your shell whose
+   value differs from the signed `release.env` (Compose would prefer it over `.env`), and
+   clears the others; then requires `docker compose config --images` to equal the signed
+   image set exactly;
 8. starts `docker compose -f docker-compose.prod.yml --env-file .env up -d --no-build --pull never`.
+
+On **any** failure — before or after verification, including a failed `docker load` or
+Compose check — the extracted directory is deleted, so a failed install never leaves a
+half-prepared tree behind. If step 7 names a variable, `unset` it (PowerShell:
+`Remove-Item Env:<NAME>`) and run the installer again.
+
+The OpenSSL verifier validates SBOM JSON with `jq` (preferred) or `python3`; with neither
+installed it refuses to continue.
 
 Pass `--no-start` / `-NoStart` to stop after step 7 (for example to bring your own PKI:
 replace `pki/`, `jwks/trusted_jwks.json` and `secrets/` before starting).
@@ -116,6 +132,14 @@ one-shot jobs have completed successfully.
    bootstrap Jobs are `post-install,pre-upgrade` hooks and the api/worker pods wait for
    them in their `wait-for-bootstrap` initContainer. Follow with
    `kubectl -n <ns> rollout status deploy/petrovault-api deploy/petrovault-worker`.
+
+**Upgrades and rollbacks.** Take a `pg_dump -Fc` snapshot before every `helm upgrade`.
+`helm rollback` does not downgrade the schema: pods whose image does not match the
+schema's Alembic head stay in `Init` (`wait-for-bootstrap`) instead of serving. The
+`pre-rollback` downgrade Job is opt-in (`migrations.rollbackHook.enabled=true` plus
+`migrations.rollbackHook.image.digest` = the newer image); the full procedure, including
+manual recovery and `pg_restore`, is docs/SPEC.md §6.5.1 / deploy/README.md "Rollback and
+schema recovery".
 
 ## Python wheelhouse
 

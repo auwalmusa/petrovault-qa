@@ -102,11 +102,14 @@ foreach ($name in @("postgres", "redis", "minio")) {
     }
 }
 
-[ordered]@{
+# LF only: the lock is sealed into the air-gap bundle and parsed line-wise by the POSIX
+# installer, so Set-Content's CRLF on Windows must never reach it.
+$LockJson = [ordered]@{
     version  = $Version
     images   = @($Images.Values)
     services = $Images
-} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $LockFile -Encoding utf8NoBOM
+} | ConvertTo-Json -Depth 4
+[IO.File]::WriteAllText($LockFile, (($LockJson -replace "`r`n", "`n") + "`n"), [Text.UTF8Encoding]::new($false))
 
 if (-not (Test-Path -LiteralPath $EnvFile)) {
     Copy-Item -LiteralPath (Join-Path $DeployDir ".env.example") -Destination $EnvFile

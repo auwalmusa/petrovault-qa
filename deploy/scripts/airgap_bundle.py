@@ -26,6 +26,10 @@ segments (never ``.``/``..``); and ``sbom/sbom_<image>.json`` for every image pl
 ``sbom/sbom_wheelhouse.json`` are listed (hence hash-verified) CycloneDX JSON documents.
     wheelhouse --dir WHEELHOUSE --lock requirements.lock
                every wheel's SHA-256 must appear in the hash-locked requirements file
+    wheel-metadata --dir WHEELHOUSE --out SCAN_DIR
+               extract each wheel's dist-info/METADATA for syft (which ignores .whl files)
+    wheel-sbom-check --dir WHEELHOUSE --sbom sbom_wheelhouse.json
+               every wheel is a `library` component (name + version) of the SBOM
     chart      --src deploy/helm/petrovault-qa --out DIR
                deterministic ``<name>-<version>.tgz`` (the layout ``helm package`` emits)
     tar        --src DIR --out BUNDLE.tar
@@ -49,6 +53,7 @@ import re
 import stat
 import sys
 import tarfile
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -61,6 +66,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 MANIFEST = "release-manifest.json"
 SIGNATURE = MANIFEST + ".sig"
+# Bundle files the POSIX installer parses line-wise with sed/grep: sealed only as LF.
+LF_ONLY = ("images.lock.json", "release.env", ".env.example")
 PRODUCT = "petrovault-qa"
 WHEELHOUSE_SBOM = "sbom/sbom_wheelhouse.json"
 DIGEST_REF = re.compile(
@@ -142,17 +149,47 @@ def validate_manifest(manifest: object) -> list[str]:
     return problems
 
 
+# Structural CycloneDX JSON gate, mirrored verbatim by both installers (Python, .NET, jq).
+CYCLONEDX_SPEC_VERSIONS = ("1.4", "1.5", "1.6", "1.7")
+CYCLONEDX_COMPONENT_TYPES = (
+    "application", "framework", "library", "container", "platform", "operating-system",
+    "device", "device-driver", "firmware", "file", "machine-learning-model", "data",
+    "cryptographic-asset")
+
+
+def cyclonedx_doc_problem(doc: object) -> str | None:
+    """None if ``doc`` (parsed JSON) is structurally a CycloneDX BOM, else the reason."""
+    if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX":
+        return "bomFormat is not CycloneDX"
+    if doc.get("specVersion") not in CYCLONEDX_SPEC_VERSIONS:
+        return "specVersion is not one of " + ", ".join(CYCLONEDX_SPEC_VERSIONS)
+    version = doc.get("version")
+    if type(version) is not int or version < 1:  # bool is an int subclass: excluded
+        return "version is not an integer >= 1"
+    if not isinstance(doc.get("metadata"), dict):
+        return "metadata is not an object"
+    components = doc.get("components")
+    if not isinstance(components, list):
+        return "components is not an array"
+    for component in components:
+        if not isinstance(component, dict):
+            return "a component is not an object"
+        name = component.get("name")
+        if not isinstance(name, str) or not name:
+            return "a component has no name"
+        if component.get("type") not in CYCLONEDX_COMPONENT_TYPES:
+            return "a component has an invalid type"
+    return None
+
+
 def cyclonedx_problem(path: Path) -> str | None:
     """None if ``path`` is a CycloneDX JSON document, else the reason it is not."""
     try:
         doc = json.loads(path.read_bytes())
     except (OSError, ValueError):
         return f"SBOM is not readable JSON: {path.name}"
-    if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX" \
-            or not isinstance(doc.get("specVersion"), str) \
-            or not isinstance(doc.get("components", []), list):
-        return f"SBOM is not CycloneDX JSON: {path.name}"
-    return None
+    problem = cyclonedx_doc_problem(doc)
+    return f"SBOM is not CycloneDX JSON ({problem}): {path.name}" if problem else None
 
 
 def render_manifest(version: str, images: list[str], sbom_tool: str,
@@ -286,6 +323,10 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_seal(args: argparse.Namespace) -> int:
     root: Path = args.bundle
+    for rel in LF_ONLY:  # read line-wise by install_airgap.sh: a CR would empty its fields
+        path = root / rel
+        if path.is_file() and b"\r" in path.read_bytes():
+            raise SystemExit(f"{rel} has CR line endings (LF required) - refusing to sign")
     lock = json.loads((root / "images.lock.json").read_text("utf-8-sig"))
     images = [str(i) for i in lock["images"]]
     for rel in required_sboms(images):  # fail closed before anything is signed
@@ -320,6 +361,56 @@ def cmd_wheelhouse(args: argparse.Namespace) -> int:
     if bad:
         raise SystemExit("wheels not in the hash lock: " + ", ".join(bad))
     print(f"wheelhouse OK: {len(wheels)} wheels hash-locked by {args.lock.name}")
+    return 0
+
+
+_DIST_INFO_METADATA = re.compile(r"^([A-Za-z0-9._+-]+)\.dist-info/METADATA$")
+_WHEEL_NAME = re.compile(r"^([A-Za-z0-9._]+)-([A-Za-z0-9.!+_]+)-")
+
+
+def _pep503(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def cmd_wheel_metadata(args: argparse.Namespace) -> int:
+    """Extract only each wheel's top-level ``*.dist-info/METADATA`` into ``--out``.
+
+    syft does not catalog ``.whl`` archives in a directory scan (the wheelhouse SBOM came
+    out with no components); it catalogs installed ``*.dist-info`` metadata. The scan
+    directory is build-host scratch and is never shipped.
+    """
+    wheels = sorted(args.dir.glob("*.whl"))
+    if not wheels:
+        raise SystemExit(f"no wheels in {args.dir}")
+    args.out.mkdir(parents=True, exist_ok=False)
+    for wheel in wheels:
+        with zipfile.ZipFile(wheel) as archive:
+            metadata = [n for n in archive.namelist() if _DIST_INFO_METADATA.match(n)]
+            if len(metadata) != 1:
+                raise SystemExit(f"{wheel.name}: expected exactly one dist-info/METADATA")
+            dist_info = args.out / metadata[0].split("/")[0]
+            dist_info.mkdir()  # a duplicate distribution fails here
+            (dist_info / "METADATA").write_bytes(archive.read(metadata[0]))
+    print(f"extracted METADATA of {len(wheels)} wheels to {args.out}")
+    return 0
+
+
+def cmd_wheel_sbom_check(args: argparse.Namespace) -> int:
+    """Every wheel must be a ``library`` component (name + version) of the SBOM."""
+    doc = json.loads(args.sbom.read_bytes())
+    problem = cyclonedx_doc_problem(doc)
+    if problem:
+        raise SystemExit(f"wheelhouse SBOM is not CycloneDX JSON ({problem})")
+    listed = {(_pep503(str(c["name"])), str(c.get("version", "")))
+              for c in doc["components"] if c["type"] == "library"}
+    missing = []
+    for wheel in sorted(args.dir.glob("*.whl")):
+        match = _WHEEL_NAME.match(wheel.name)
+        if not match or (_pep503(match.group(1)), match.group(2)) not in listed:
+            missing.append(wheel.name)
+    if missing:
+        raise SystemExit("wheelhouse SBOM lacks: " + ", ".join(missing))
+    print(f"wheelhouse SBOM covers all {len(list(args.dir.glob('*.whl')))} wheels")
     return 0
 
 
@@ -424,6 +515,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dir", type=Path, required=True)
     p.add_argument("--lock", type=Path, required=True)
     p.set_defaults(func=cmd_wheelhouse)
+    p = sub.add_parser("wheel-metadata")
+    p.add_argument("--dir", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=cmd_wheel_metadata)
+    p = sub.add_parser("wheel-sbom-check")
+    p.add_argument("--dir", type=Path, required=True)
+    p.add_argument("--sbom", type=Path, required=True)
+    p.set_defaults(func=cmd_wheel_sbom_check)
     p = sub.add_parser("chart")
     p.add_argument("--src", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)

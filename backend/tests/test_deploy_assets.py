@@ -8,6 +8,7 @@ PostgreSQL bootstrap files.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -366,7 +367,13 @@ TEST_IMAGES = {
     "api": "petrovault/api@sha256:" + "a" * 64,
     "postgres": "postgres:16-alpine@sha256:" + "b" * 64,
 }
-CYCLONEDX = b'{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}'
+CYCLONEDX_DOC: dict[str, Any] = {
+    "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+    "metadata": {"tools": {"components": [{"type": "application", "name": "test"}]}},
+    "components": [{"type": "library", "name": "pkg", "version": "1.0"},
+                   {"type": "operating-system", "name": "alpine"}],
+}
+CYCLONEDX = json.dumps(CYCLONEDX_DOC).encode()
 SH = shutil.which("sh")
 PWSH = shutil.which("pwsh")
 
@@ -450,34 +457,80 @@ def _msys(path: Path) -> str:
     return f"/{posix[0].lower()}{posix[2:]}"
 
 
-def _fake_bin(root: Path) -> tuple[Path, Path]:
-    """docker stub (logs every call) and a python3 shim on PATH."""
+API_REPO, API_DIGEST = TEST_IMAGES["api"].split("@sha256:")
+PG_REPO, PG_DIGEST = TEST_IMAGES["postgres"].split("@sha256:")
+_SH_STUB = """#!/bin/sh
+printf '%s\\n' "$*" >> '{log}'
+case "$*" in
+  "load "*) [ "${{FAKE_DOCKER_FAIL:-}}" = load ] && exit 1 ;;
+  *"config --images"*)
+    [ "${{FAKE_DOCKER_FAIL:-}}" = config ] && exit 1
+    if [ -n "${{FAKE_COMPOSE_IMAGES:-}}" ]; then printf '%s\\n' "$FAKE_COMPOSE_IMAGES"; exit 0; fi
+    printf '%s@sha256:%s\\n' "${{PV_API_IMAGE_REPO:-{api_repo}}}" "${{PV_API_IMAGE_DIGEST:-{api_digest}}}"
+    printf '%s@sha256:%s\\n' "${{PV_POSTGRES_IMAGE_REPO:-{pg_repo}}}" "${{PV_POSTGRES_IMAGE_DIGEST:-{pg_digest}}}" ;;
+esac
+exit 0
+"""
+_CMD_STUB = """@echo off
+echo %* >> "{log}"
+if /I "%~1"=="load" if "%FAKE_DOCKER_FAIL%"=="load" exit /b 1
+echo %* | findstr /C:"config --images" >nul || exit /b 0
+if "%FAKE_DOCKER_FAIL%"=="config" exit /b 1
+if defined FAKE_COMPOSE_IMAGES (
+  echo %FAKE_COMPOSE_IMAGES%
+  exit /b 0
+)
+set "R={api_repo}"
+if defined PV_API_IMAGE_REPO set "R=%PV_API_IMAGE_REPO%"
+set "D={api_digest}"
+if defined PV_API_IMAGE_DIGEST set "D=%PV_API_IMAGE_DIGEST%"
+echo %R%@sha256:%D%
+set "R={pg_repo}"
+if defined PV_POSTGRES_IMAGE_REPO set "R=%PV_POSTGRES_IMAGE_REPO%"
+set "D={pg_digest}"
+if defined PV_POSTGRES_IMAGE_DIGEST set "D=%PV_POSTGRES_IMAGE_DIGEST%"
+echo %R%@sha256:%D%
+exit /b 0
+"""
+
+
+def _fake_bin(root: Path, *, python3: bool = True) -> tuple[Path, Path]:
+    """docker stub (logs every call) and, optionally, a python3 shim on PATH.
+
+    `compose config --images` behaves like Compose: shell variables win over the env
+    file, so an ambient PV_API_IMAGE_DIGEST/_REPO that reached it would appear in the
+    resolved images. FAKE_DOCKER_FAIL=load|config makes that step fail;
+    FAKE_COMPOSE_IMAGES replaces the resolved list (any other override path).
+    """
     bin_dir, log = root / "bin", root / "docker.log"
     bin_dir.mkdir()
-    images = "\\n".join(TEST_IMAGES.values())
-    (bin_dir / "docker").write_text(
-        "#!/bin/sh\n"
-        f"printf '%s\\n' \"$*\" >> '{_msys(log)}'\n"
-        f'case "$*" in *"config --images"*) printf "{images}\\n" ;; esac\n'
-        "exit 0\n", encoding="utf-8", newline="\n")
-    (bin_dir / "docker.cmd").write_text(
-        f"@echo off\r\necho %* >> \"{log}\"\r\n"
-        "echo %* | findstr /C:\"config --images\" >nul && (\r\n"
-        + "".join(f"  echo {image}\r\n" for image in TEST_IMAGES.values())
-        + ")\r\nexit /b 0\r\n", encoding="utf-8")
-    (bin_dir / "python3").write_text(
-        f"#!/bin/sh\nexec '{_msys(Path(sys.executable))}' \"$@\"\n",
-        encoding="utf-8", newline="\n")
-    for stub in ("docker", "python3"):
-        (bin_dir / stub).chmod(0o755)
+    names = {"api_repo": API_REPO, "api_digest": API_DIGEST, "pg_repo": PG_REPO,
+             "pg_digest": PG_DIGEST}
+    (bin_dir / "docker").write_text(_SH_STUB.format(log=_msys(log), **names),
+                                    encoding="utf-8", newline="\n")
+    (bin_dir / "docker.cmd").write_text(_CMD_STUB.format(log=log, **names),
+                                        encoding="utf-8", newline="\r\n")
+    (bin_dir / "docker").chmod(0o755)
+    if python3:
+        (bin_dir / "python3").write_text(
+            f"#!/bin/sh\nexec '{_msys(Path(sys.executable))}' \"$@\"\n",
+            encoding="utf-8", newline="\n")
+        (bin_dir / "python3").chmod(0o755)
     return bin_dir, log
 
 
+IMAGE_ENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*_IMAGE(_REPO|_DIGEST)?$")
+
+
 def _run_installer(kind: str, verifier: str, release: Release, archive: Path,
-                   pub: Path | None = None) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
-    bin_dir, log = _fake_bin(release.root)
+                   pub: Path | None = None, extra_env: dict[str, str] | None = None,
+                   python3: bool = True) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    bin_dir, log = _fake_bin(release.root, python3=python3)
     target = release.root / "install"
-    env = dict(os.environ)
+    # a developer shell may carry image variables; only the test decides which reach it
+    env = {k: v for k, v in os.environ.items()
+           if not IMAGE_ENV.match(k) and not k.startswith(("FAKE_", "PV_AIRGAP_"))}
+    env.update(extra_env or {})
     if kind == "sh":
         assert SH
         env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]  # MSYS converts it
@@ -520,6 +573,129 @@ def test_installer_accepts_a_valid_bundle_without_running_archive_scripts(
     assert calls[0].startswith("load -i"), calls  # first docker call: after verification
     assert any("config --images" in call for call in calls)
     assert (target / TOP / ".env").is_file()
+
+
+# ------------------------------------------- CRLF bundle text files (T-20 regression)
+# build_images.ps1 used to write images.lock.json with Set-Content (CRLF on Windows); the
+# POSIX installer's line-anchored sed then extracted an EMPTY api image and handed
+# `docker run` no reference ("invalid reference format"). Producer and consumer both fixed.
+
+CRLF_FILES = {
+    # pretty-printed exactly like ConvertTo-Json: the '"api": "...",' line is the one
+    # the installer reads, and the shape that failed in the 0.5.0-t20.2 export
+    "images.lock.json": json.dumps({"version": BUNDLE_VERSION,
+                                    "images": list(TEST_IMAGES.values()),
+                                    "services": TEST_IMAGES}, indent=2) + "\n",
+    "release.env": f"# pinned\nPV_API_IMAGE_REPO={API_REPO}\nPV_API_IMAGE_DIGEST={API_DIGEST}\n",
+    ".env.example": "PV_LOG_LEVEL=INFO\n#PV_API_IMAGE_DIGEST=\n",
+}
+
+
+def _crlf_resealed(release: Release) -> Callable[[Path], None]:
+    """CRLF copies of the line-parsed files, re-signed with the trusted key.
+
+    This bypasses `seal`'s LF gate on purpose: an installer must still handle such a
+    bundle (an older exporter, or a foreign one) instead of failing open or obscurely.
+    """
+    def tamper(stage: Path) -> None:
+        for rel, text in CRLF_FILES.items():
+            (stage / rel).write_bytes(text.replace("\n", "\r\n").encode())
+
+        def rehash(doc: dict[str, Any]) -> None:
+            for entry in doc["files"]:
+                if entry["path"] in CRLF_FILES:
+                    data = (stage / entry["path"]).read_bytes()
+                    entry["sha256"] = hashlib.sha256(data).hexdigest()
+                    entry["bytes"] = len(data)
+        _resign(release, rehash)(stage)
+    return tamper
+
+
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_handles_crlf_lockfile_and_env_files(kind: str, verifier: str,
+                                                      tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    archive = release.sealed_archive(_crlf_resealed(release))
+    sealed = (release.root / "stage" / TOP / "images.lock.json").read_bytes()
+    assert b'",\r\n' in sealed  # the regression shape really is in the signed bundle
+    result, log, target = _run_installer(kind, verifier, release, archive)
+    assert result.returncode == 0, result.stdout + result.stderr
+    runs = [c for c in log.read_text(encoding="utf-8").splitlines() if c.startswith("run ")]
+    assert len(runs) == 1, runs
+    # the secrets step gets exactly the signed api reference: never empty, no stray CR
+    assert f"--entrypoint python {TEST_IMAGES['api']} scripts/init_secrets.py" in runs[0]
+    env = (target / TOP / ".env").read_bytes()
+    assert b"\r" not in env
+    assert f"PV_API_IMAGE_DIGEST={API_DIGEST}\n".encode() in env
+    assert f"PV_API_IMAGE_REPO={API_REPO}\n".encode() in env
+
+
+@pytest.mark.skipif(not SH, reason="no POSIX sh")
+def test_sh_installer_fails_closed_when_the_api_image_is_unresolvable(tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    lock = json.dumps({"version": BUNDLE_VERSION, "images": list(TEST_IMAGES.values()),
+                       "services": {k: v for k, v in TEST_IMAGES.items() if k != "api"}})
+    stage = release.stage()
+    (stage / "images.lock.json").write_text(lock, encoding="utf-8", newline="\n")
+    release.seal(stage)  # validly signed, but no services.api to resolve
+    result, log, target = _run_installer("sh", "python", release, release.archive(stage))
+    assert result.returncode != 0
+    assert "api image not found in images.lock.json" in result.stderr
+    assert not any(c.startswith("run ") for c in log.read_text(encoding="utf-8").splitlines())
+    assert not (target / TOP).exists()
+
+
+def test_sh_installer_routes_every_bundle_text_reader_through_lf() -> None:
+    text = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8")
+    assert "lf() { tr -d '\\r' < \"$1\"; }" in text
+    for name in ("images.lock.json", "release.env", ".env.example"):
+        for line in text.splitlines():
+            if f'"$BUNDLE/{name}"' in line and not line.lstrip().startswith("#"):
+                assert f'lf "$BUNDLE/{name}"' in line, line
+    assert 'M=$WORK/manifest.lf' in text
+
+
+@pytest.mark.parametrize("rel", ["images.lock.json", "release.env", ".env.example"])
+def test_seal_refuses_crlf_line_parsed_files(rel: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    stage = release.stage()
+    (stage / rel).write_bytes(CRLF_FILES[rel].replace("\n", "\r\n").encode())
+    result = _helper("seal", "--bundle", stage, "--key", release.key_pem,
+                     "--version", BUNDLE_VERSION, "--sbom-tool", "test")
+    assert result.returncode != 0
+    assert f"{rel} has CR line endings (LF required) - refusing to sign" in result.stderr
+    assert not (stage / "release-manifest.json.sig").exists()
+
+
+def test_export_normalizes_the_image_lock_to_lf_before_reading_or_packaging_it() -> None:
+    text = (DEPLOY / "export_airgap.ps1").read_text(encoding="utf-8")
+    normalize = text.index('($LockText -replace "`r`n?", "`n")')
+    assert normalize < text.index("$Lock = Get-Content -Raw -LiteralPath $ImageLock")
+    assert normalize < text.index('Copy-Item -LiteralPath $ImageLock -Destination')
+    assert "[Text.UTF8Encoding]::new($false)" in text  # no BOM
+    assert 'Out-File -FilePath "$ArchivePath.sha256"' not in text  # Out-File writes CRLF
+    build = (DEPLOY / "scripts" / "build_images.ps1").read_text(encoding="utf-8")
+    assert "Set-Content -LiteralPath $LockFile" not in build
+    assert '-replace "`r`n", "`n"' in build
+
+
+@pytest.mark.skipif(PWSH is None, reason="no pwsh")
+def test_export_dry_run_reports_a_crlf_lock_without_rewriting_it(tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    lock = tmp_path / "images.lock.json"
+    original = CRLF_FILES["images.lock.json"].replace("\n", "\r\n").encode()
+    lock.write_bytes(original)
+    bin_dir, _ = _fake_bin(tmp_path)
+    env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
+    result = subprocess.run(  # nosec B603 - fixed argv, no shell
+        [PWSH, "-NoProfile", "-NonInteractive", "-File", str(DEPLOY / "export_airgap.ps1"),
+         "-OutputPath", str(tmp_path / "out"), "-ImageLock", str(lock),
+         "-ReleaseSigningKey", str(release.key_pem), "-Version", BUNDLE_VERSION,
+         "-SbomTool", "docker", "-Python", sys.executable, "-DryRun"],
+        check=False, capture_output=True, text=True, env=env, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "a real export normalizes it to LF" in result.stdout
+    assert lock.read_bytes() == original  # -DryRun: "nothing written"
 
 
 def _replace(rel: str, data: bytes) -> Callable[[Path], None]:
@@ -605,19 +781,146 @@ def test_installer_rejects_an_untrusted_signer(kind: str, verifier: str, tmp_pat
 
 @pytest.mark.parametrize("installer", ["install_airgap.sh", "install_airgap.ps1"])
 def test_installers_never_run_archive_supplied_code_before_verification(installer: str) -> None:
-    text = (DEPLOY / installer).read_text(encoding="utf-8")
+    text = (DEPLOY / installer).read_text(encoding="utf-8").split("\n#>\n", 1)[-1]  # ps1 help
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert "airgap_bundle.py" not in code, "the archive's own verifier must never be trusted"
     assert not re.search(r"\$(BUNDLE|Bundle)\W+scripts", code.split("docker run")[0]), \
         "no bundle script may be referenced before the post-verification steps"
-    verify = code.index("signature OK")
-    extract = re.search(r"tar -xf \"?\$ARCHIVE\"? -C|ExtractToDirectory|tar -xf \$Archive", code)
-    assert extract, "extraction step not found"
-    after = code[extract.start():]
-    first_use = min(after.index(tok) for tok in ("docker load", "init_secrets.py", "compose")
-                    if tok in after)
-    post_check = after.index("after extraction")
-    assert verify < extract.start() and post_check < first_use
+    # every extraction step (sh: embedded Python + OpenSSL/GNU tar; ps1: .NET exclusive
+    # creates) comes after a signature check and before the first use of the bundle
+    extracts = [m.start() for m in re.finditer(
+        r"def extract\(|tar -xf \"\$A\" -C|\[IO\.FileMode\]::CreateNew", code)]
+    assert extracts, "extraction step not found"
+    first_use = min(code.index(tok) for tok in ("docker load", "init_secrets.py --out")
+                    if tok in code)
+    for extract in extracts:
+        assert "signature OK" in code[:extract]
+        assert extract < first_use
+    assert code.rindex("after extraction") < first_use
+
+
+def _shell_part(text: str) -> tuple[str, str]:
+    """(shell code without comments, embedded Python verifier) of install_airgap.sh."""
+    head, rest = text.split("<<'PY'\n", 1)
+    python, tail = rest.split("\nPY\n", 1)
+    shell = "\n".join(line for line in (head + tail).splitlines()
+                      if not line.lstrip().startswith("#"))
+    return shell, python
+
+
+def test_sh_installer_opens_the_archive_once_and_never_reopens_its_path() -> None:
+    shell, python = _shell_part((DEPLOY / "install_airgap.sh").read_text(encoding="utf-8"))
+    uses = [line.strip() for line in shell.splitlines() if "$ARCHIVE" in line]
+    # usage check, the .sha256 sidecar name, and exactly one opener per verifier
+    assert uses == ['[ -f "$ARCHIVE" ] || die "archive not found: $ARCHIVE"',
+                    'SHAFILE=$ARCHIVE.sha256',
+                    ('python3 -I "$WORK/verify.py" install "$ARCHIVE" "$PUBKEY" "$TARGET" '
+                     '"$sha_arg" "$WORK" \\'),
+                    'exec 3< "$ARCHIVE" || die "archive is unreadable"'], uses
+    openssl = shell.split('exec 3< "$ARCHIVE"', 1)[1]
+    reads = re.findall(r"\b(?:tar|sha256sum) [-<][^\n|]*", openssl.split("exec 3<&-")[0])
+    assert len(reads) >= 6, reads   # checksum, list x2, manifest, sig, hashes, extract
+    for tool in reads:
+        assert '"$A"' in tool, tool
+    assert "A=/dev/fd/3" in openssl
+    # embedded verifier: one open() of the archive; every tarfile reads that file object
+    assert python.count("open(archive") == 1
+    assert all("fileobj=fh" in call for call in re.findall(r"tarfile\.open\([^)]*\)", python))
+    install = python.split("def install(", 1)[1]
+    assert install.index("pre(fh, pub)") < install.index("extract(fh, top")
+    assert "fh.seek(0)" in python.split("def extract(", 1)[1]
+
+
+def test_ps1_installer_verifies_and_extracts_from_one_locked_stream() -> None:
+    text = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.split("#>", 1)[1].splitlines()
+                     if not line.lstrip().startswith("#"))
+    assert "ExtractToDirectory" not in code and "TarFile]::" not in code
+    assert "OpenRead($Archive" not in code and "Get-FileHash" not in code
+    opener = code.index("[IO.FileStream]::new((Resolve-Path -LiteralPath $Archive).Path")
+    assert "[IO.FileShare]::None" in code[opener:opener + 200]
+    after = code[opener:]
+    assert not re.search(r"\$Archive\b", after.split("\n", 1)[1]), "the archive path is reopened"
+    assert after.count("TarReader]::new($ArchiveStream, $true)") == 2   # verify, then extract
+    assert after.count("$ArchiveStream.Seek(0") == 2                     # checksum, extract
+    # the cleanup runs on every path out of the install (finally), not only in catch
+    final = code.split("} finally {")[-1]
+    assert "-not $script:Completed" in final and "Remove-Item -Recurse -Force" in final
+    assert code.rindex("$script:Completed = $true") > code.rindex("docker compose")
+
+
+def test_sh_installer_cleans_up_on_any_exit() -> None:
+    shell, _ = _shell_part((DEPLOY / "install_airgap.sh").read_text(encoding="utf-8"))
+    assert "trap cleanup EXIT" in shell
+    cleanup = shell.split("cleanup() {", 1)[1].split("\n}", 1)[0]
+    assert '[ "$DONE" != yes ]' in cleanup and 'rm -rf "$EXTRACTED"' in cleanup
+    assert shell.rstrip().endswith("DONE=yes")
+    assert "EXTRACTED=   #" not in shell   # never "kept" before the install completes
+
+
+@pytest.mark.parametrize("fail_at", ["load", "config"])
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_removes_the_tree_when_a_post_verification_step_fails(
+        kind: str, verifier: str, fail_at: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    result, log, target = _run_installer(kind, verifier, release, release.sealed_archive(),
+                                         extra_env={"FAKE_DOCKER_FAIL": fail_at})
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "after extraction" in output          # it did get past verification
+    assert log.is_file()                         # ...and on to docker
+    assert not (target / TOP).exists(), "an incomplete install was left on disk"
+    assert not release.marker.exists()
+
+
+# ------------------------------------- signed image set vs. ambient Compose overrides
+
+OTHER_DIGEST = "c" * 64   # valid format, not in the signed release
+
+
+@pytest.mark.parametrize("override", [
+    {"PV_API_IMAGE_DIGEST": OTHER_DIGEST},                     # first-party, in release.env
+    {"PV_POSTGRES_IMAGE_DIGEST": OTHER_DIGEST},                # third-party default
+    {"PV_API_IMAGE_REPO": "evil/api"},                         # repository swap
+], ids=["api-digest", "postgres-digest", "api-repo"])
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_rejects_ambient_image_overrides(kind: str, verifier: str,
+                                                   override: dict[str, str],
+                                                   tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    result, log, target = _run_installer(kind, verifier, release, release.sealed_archive(),
+                                         extra_env=override)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert next(iter(override)) in output and "signed release" in output
+    assert not any("up -d" in call for call in log.read_text(encoding="utf-8").splitlines())
+    assert not (target / TOP).exists()
+
+
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_accepts_an_ambient_value_equal_to_the_signed_one(
+        kind: str, verifier: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    result, _, target = _run_installer(kind, verifier, release, release.sealed_archive(),
+                                       extra_env={"PV_API_IMAGE_DIGEST": API_DIGEST})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / TOP / ".env").is_file()
+
+
+@pytest.mark.parametrize("resolved", [
+    f"{API_REPO}@sha256:{OTHER_DIGEST}",       # validly pinned, but not signed
+    TEST_IMAGES["api"],                         # signed, but not the full signed set
+], ids=["unsigned-digest", "subset"])
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_requires_compose_images_to_equal_the_signed_set(
+        kind: str, verifier: str, resolved: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    result, _, target = _run_installer(kind, verifier, release, release.sealed_archive(),
+                                       extra_env={"FAKE_COMPOSE_IMAGES": resolved})
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "signed release" in output
+    assert not (target / TOP).exists()
 
 
 # ------------------------------------------------------- SBOMs are a release gate
@@ -674,6 +977,204 @@ def test_sign_refuses_a_manifest_without_sboms(tmp_path: Path) -> None:
     assert not out.exists()
     check = _helper("check", "--bundle", stage, "--pub", release.pub_pem)
     assert check.returncode != 0 and "SBOM" in check.stderr
+
+
+BAD_SBOMS: dict[str, Any] = {
+    "unknown-specVersion": {**CYCLONEDX_DOC, "specVersion": "9.9"},
+    "numeric-component": {**CYCLONEDX_DOC, "components": [123]},
+    "string-component": {**CYCLONEDX_DOC, "components": ["pkg"]},
+    "components-object": {**CYCLONEDX_DOC, "components": {"name": "pkg"}},
+    "component-bad-type": {**CYCLONEDX_DOC, "components": [{"type": "widget", "name": "x"}]},
+    "component-no-name": {**CYCLONEDX_DOC, "components": [{"type": "library", "name": ""}]},
+    "version-boolean": {**CYCLONEDX_DOC, "version": True},
+    "version-zero": {**CYCLONEDX_DOC, "version": 0},
+    "version-float": {**CYCLONEDX_DOC, "version": 1.5},
+    "metadata-missing": {k: v for k, v in CYCLONEDX_DOC.items() if k != "metadata"},
+    "metadata-array": {**CYCLONEDX_DOC, "metadata": []},
+    "components-missing": {k: v for k, v in CYCLONEDX_DOC.items() if k != "components"},
+    "specVersion-number": {**CYCLONEDX_DOC, "specVersion": 1.6},
+    "spdx": {"spdxVersion": "SPDX-2.3"},
+}
+API_SBOM = f"sbom/sbom_{re.sub(r'[:/@]', '_', TEST_IMAGES['api'])}.json"
+
+
+@pytest.mark.parametrize("bad", sorted(BAD_SBOMS))
+def test_seal_refuses_sboms_that_break_the_cyclonedx_schema(bad: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    stage = release.stage()
+    (stage / API_SBOM).write_text(json.dumps(BAD_SBOMS[bad]), encoding="utf-8")
+    result = _helper("seal", "--bundle", stage, "--key", release.key_pem,
+                     "--version", BUNDLE_VERSION, "--sbom-tool", "test")
+    assert result.returncode != 0 and "not CycloneDX" in result.stderr, result.stderr
+    assert not (stage / "release-manifest.json.sig").exists()
+
+
+def test_seal_accepts_every_cyclonedx_spec_version_and_component_type(tmp_path: Path) -> None:
+    types = ["application", "framework", "library", "container", "platform",
+             "operating-system", "device", "device-driver", "firmware", "file",
+             "machine-learning-model", "data", "cryptographic-asset"]
+    for spec in ("1.4", "1.5", "1.6", "1.7"):
+        (tmp_path / spec).mkdir()
+        release = Release(tmp_path / spec)
+        stage = release.stage()
+        doc = {**CYCLONEDX_DOC, "specVersion": spec,
+               "components": [{"type": t, "name": t} for t in types]}
+        (stage / API_SBOM).write_text(json.dumps(doc), encoding="utf-8")
+        release.seal(stage)
+
+
+def _signed_with_bad_sbom(release: Release, doc: object) -> Path:
+    """A bundle whose bad SBOM IS correctly listed, hashed and signed with the trusted
+    key (seal would refuse it): only the installers' own schema gate can stop it."""
+    def tamper(stage: Path) -> None:
+        data = json.dumps(doc).encode()
+        (stage / API_SBOM).write_bytes(data)
+
+        def relist(manifest: dict[str, Any]) -> None:
+            for entry in manifest["files"]:
+                if entry["path"] == API_SBOM:
+                    entry["sha256"] = hashlib.sha256(data).hexdigest()
+                    entry["bytes"] = len(data)
+        _resign(release, relist)(stage)
+    return release.sealed_archive(tamper)
+
+
+_NO_SH_OPENSSL = not (SH and shutil.which("openssl"))
+SBOM_GATES = [  # (installer, signature verifier, JSON tool of the OpenSSL path)
+    pytest.param("sh", "python", "python", marks=pytest.mark.skipif(not SH, reason="no sh")),
+    pytest.param("sh", "openssl", "python",
+                 marks=pytest.mark.skipif(_NO_SH_OPENSSL, reason="no sh/openssl")),
+    pytest.param("sh", "openssl", "jq", marks=pytest.mark.skipif(
+        _NO_SH_OPENSSL or not shutil.which("jq"), reason="no sh/openssl/jq")),
+    pytest.param("ps1", "python", "python", marks=pytest.mark.skipif(not PWSH, reason="no pwsh")),
+    pytest.param("ps1", "openssl", "python", marks=pytest.mark.skipif(
+        not (PWSH and shutil.which("openssl")), reason="no pwsh/openssl")),
+]
+
+
+@pytest.mark.parametrize("bad", ["unknown-specVersion", "numeric-component",
+                                 "version-boolean", "metadata-missing", "component-bad-type"])
+@pytest.mark.parametrize(("kind", "verifier", "json_tool"), SBOM_GATES)
+def test_installer_rejects_signed_sboms_that_break_the_cyclonedx_schema(
+        kind: str, verifier: str, json_tool: str, bad: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    archive = _signed_with_bad_sbom(release, BAD_SBOMS[bad])
+    result, log, target = _run_installer(kind, verifier, release, archive,
+                                         extra_env={"PV_AIRGAP_JSON": json_tool})
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "signature OK" in output, output          # signed: only the schema gate stops it
+    assert "not CycloneDX JSON" in output, output
+    assert not log.exists(), "docker was invoked for a bundle with an invalid SBOM"
+    assert not (target / TOP).exists()
+
+
+@pytest.mark.skipif(not (SH and shutil.which("openssl")), reason="no sh/openssl")
+@pytest.mark.skipif(bool(shutil.which("jq") or shutil.which("python3")),
+                    reason="host has jq/python3 on PATH")
+def test_openssl_installer_fails_closed_without_a_json_validator(tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    result, log, target = _run_installer("sh", "openssl", release, release.sealed_archive(),
+                                         python3=False)
+    assert result.returncode != 0
+    assert "needs jq or python3" in result.stderr
+    assert not log.exists() and not (target / TOP).exists()
+
+
+@pytest.mark.skipif(not (SH and shutil.which("openssl")), reason="no sh/openssl")
+@pytest.mark.skipif(bool(shutil.which("jq")), reason="jq installed")
+def test_openssl_installer_refuses_a_forced_but_missing_jq(tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    result, _, target = _run_installer("sh", "openssl", release, release.sealed_archive(),
+                                       extra_env={"PV_AIRGAP_JSON": "jq"})
+    assert result.returncode != 0 and "jq is not installed" in result.stderr
+    assert not (target / TOP).exists()
+
+
+def test_cyclonedx_rules_are_identical_in_exporter_and_installers() -> None:
+    sh = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8")
+    ps1 = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
+    helper = HELPER.read_text(encoding="utf-8")
+    types = ["application", "framework", "library", "container", "platform",
+             "operating-system", "device", "device-driver", "firmware", "file",
+             "machine-learning-model", "data", "cryptographic-asset"]
+    for text in (sh, ps1, helper):
+        for token in [*types, "1.4", "1.5", "1.6", "1.7"]:
+            assert f'"{token}"' in text, token
+    jq = sh.split("JQ_CYCLONEDX='", 1)[1].split("'\n", 1)[0]
+    for clause in ('.bomFormat == "CycloneDX"', ".metadata | type == \"object\"",
+                   '.components | type == "array"', "type == \"number\" and . >= 1",
+                   '.name | type == "string" and length > 0'):
+        assert clause in jq, clause
+    assert 'grep -Eq \'"bomFormat"' not in sh, "substring-only SBOM check is back"
+
+
+def _wheel(directory: Path, name: str, version: str,
+           members: dict[str, bytes] | None = None) -> Path:
+    import zipfile
+    path = directory / f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+    dist = f"{name.replace('-', '_')}-{version}.dist-info"
+    with zipfile.ZipFile(path, "w") as archive:
+        for member, data in (members if members is not None else {
+                f"{dist}/METADATA": f"Name: {name}\nVersion: {version}\n".encode(),
+                f"{dist}/RECORD": b"", "pkg/__init__.py": b"x = 1\n"}).items():
+            archive.writestr(member, data)
+    return path
+
+
+def test_wheel_metadata_extracts_only_dist_info_metadata(tmp_path: Path) -> None:
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    _wheel(wheels, "alpha-pkg", "1.0")
+    _wheel(wheels, "beta", "2.1")
+    out = tmp_path / "scan"
+    result = _helper("wheel-metadata", "--dir", wheels, "--out", out)
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()) == [
+        "alpha_pkg-1.0.dist-info/METADATA", "beta-2.1.dist-info/METADATA"]
+
+
+@pytest.mark.parametrize("members", [
+    {"../evil.dist-info/METADATA": b"Name: evil\n"},                       # traversal
+    {"pkg/__init__.py": b""},                                              # no metadata
+    {"a-1.dist-info/METADATA": b"", "b-1.dist-info/METADATA": b""},        # ambiguous
+], ids=["traversal", "missing", "two"])
+def test_wheel_metadata_refuses_unexpected_wheels(members: dict[str, bytes],
+                                                  tmp_path: Path) -> None:
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    _wheel(wheels, "odd", "1.0", members)
+    result = _helper("wheel-metadata", "--dir", wheels, "--out", tmp_path / "scan")
+    assert result.returncode != 0 and "dist-info/METADATA" in result.stderr
+    assert not (tmp_path / "evil.dist-info").exists()
+
+
+def test_wheel_sbom_check_requires_every_wheel(tmp_path: Path) -> None:
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    _wheel(wheels, "alpha-pkg", "1.0")
+    _wheel(wheels, "beta", "2.1")
+    sbom = tmp_path / "sbom.json"
+    full = {**CYCLONEDX_DOC, "components": [
+        {"type": "library", "name": "alpha_pkg", "version": "1.0"},
+        {"type": "library", "name": "Beta", "version": "2.1"},
+        {"type": "file", "name": "/in/beta-2.1.dist-info/METADATA"}]}
+    sbom.write_text(json.dumps(full), encoding="utf-8")
+    assert _helper("wheel-sbom-check", "--dir", wheels, "--sbom", sbom).returncode == 0
+    for doc in ({**full, "components": full["components"][:1]},          # one wheel missing
+                {**full, "components": [{**full["components"][1], "version": "2.0"},
+                                        full["components"][0]]},          # wrong version
+                {k: v for k, v in full.items() if k != "components"}):   # syft's empty output
+        sbom.write_text(json.dumps(doc), encoding="utf-8")
+        result = _helper("wheel-sbom-check", "--dir", wheels, "--sbom", sbom)
+        assert result.returncode != 0, doc
+
+
+def test_exporter_scans_wheel_metadata_and_checks_sbom_completeness() -> None:
+    text = (DEPLOY / "export_airgap.ps1").read_text(encoding="utf-8")
+    assert "$Helper wheel-metadata --dir $WheelsDir" in text
+    assert 'Invoke-Sbom "dir:$WheelScanDir"' in text and 'Invoke-Sbom "dir:$WheelsDir"' not in text
+    assert text.index("wheel-sbom-check") < text.index("$Helper seal ")
 
 
 def test_exporter_cannot_skip_sboms_and_does_not_ship_its_own_verifier() -> None:
@@ -745,5 +1246,133 @@ def test_t20_decisions_are_recorded_in_spec_and_readme() -> None:
     for text in (spec, readme):
         assert "A-T20" in text
         for needle in ("deploy/docker-compose.build.yml", "Chart.lock", "post-install",
-                       "pre-upgrade", "bootstrap_gate"):
+                       "pre-upgrade", "bootstrap_gate", "pre-rollback", "pg_dump",
+                       "pg_restore", "migrations.rollbackHook.enabled", "wait-for-bootstrap",
+                       "--downgrade-to-head-of", "FileShare.None", "config --images"):
             assert needle in text, needle
+
+
+# ------------------------------------------- Helm schema rollback hook (SPEC 6.5)
+
+CHART = DEPLOY / "helm" / "petrovault-qa"
+HELM_IMAGE = "alpine/helm:3.17.3"
+FAKE_DIGEST = "sha256:" + "5" * 64
+
+
+def test_rollback_hook_is_opt_in_and_static_shape() -> None:
+    values = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))
+    hook = values["migrations"]["rollbackHook"]
+    assert hook["enabled"] is False and hook["backoffLimit"] == 0
+    assert hook["image"]["digest"] == ""          # must be supplied explicitly
+    text = (HELM_TEMPLATES / "jobs.yaml").read_text(encoding="utf-8")
+    block = text.split("{{- with .Values.migrations.rollbackHook }}", 1)[1]
+    assert block.lstrip().startswith("{{- if .enabled }}")
+    assert "helm.sh/hook: pre-rollback\n" in block
+    assert len(re.findall(r"(?m)^\s+helm\.sh/hook:", block)) == 1   # never install/upgrade
+    assert "--downgrade-to-head-of" in block and "head_revision" in block
+    schema = json.loads((CHART / "values.schema.json").read_text(encoding="utf-8"))
+    assert schema["properties"]["migrations"]["properties"]["rollbackHook"][
+        "additionalProperties"] is False
+    assert schema["properties"]["migration"]["not"] == {}   # typo guard
+
+
+def _helm_argv() -> list[str] | None:
+    helm = shutil.which("helm")
+    if helm:
+        return [helm]
+    if DOCKER and subprocess.run(  # nosec B603 - fixed argv, no shell
+            [DOCKER, "image", "inspect", HELM_IMAGE], check=False,
+            capture_output=True).returncode == 0:
+        return [DOCKER, "run", "--rm", "-v", f"{CHART.parent}:/charts", "-w", "/charts",
+                HELM_IMAGE]
+    return None
+
+
+HELM = _helm_argv()
+needs_helm = pytest.mark.skipif(HELM is None, reason=f"no helm CLI and no {HELM_IMAGE}")
+
+
+def _helm(*args: str) -> subprocess.CompletedProcess[str]:
+    assert HELM
+    chart = str(CHART) if len(HELM) == 1 else "petrovault-qa"
+    ci = str(CHART / "ci" / "test-values.yaml") if len(HELM) == 1 else \
+        "petrovault-qa/ci/test-values.yaml"
+    argv = [a.replace("{chart}", chart).replace("{ci}", ci) for a in args]
+    env = {**os.environ, "MSYS_NO_PATHCONV": "1"}
+    return subprocess.run([*HELM, *argv], check=False, capture_output=True,  # nosec B603
+                          text=True, env=env, timeout=300)
+
+
+ENABLED = ["--set", "migrations.rollbackHook.enabled=true",
+           "--set", f"migrations.rollbackHook.image.digest={FAKE_DIGEST}"]
+
+
+def _rendered(*extra: str) -> list[dict[str, Any]]:
+    result = _helm("template", "pv", "{chart}", "-f", "{ci}", *extra)
+    assert result.returncode == 0, result.stderr
+    return [d for d in yaml.safe_load_all(result.stdout) if d]
+
+
+def _rollback_jobs(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [d for d in docs if d["kind"] == "Job" and "pre-rollback" in
+            d["metadata"].get("annotations", {}).get("helm.sh/hook", "")]
+
+
+@needs_helm
+@pytest.mark.parametrize("extra", [[], ENABLED], ids=["default", "rollbackHook-enabled"])
+def test_helm_lint_strict(extra: list[str]) -> None:
+    result = _helm("lint", "{chart}", "-f", "{ci}", "--strict", *extra)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@needs_helm
+def test_helm_default_render_has_no_rollback_hook() -> None:
+    docs = _rendered()
+    assert _rollback_jobs(docs) == []
+    # the network path is always present: hooks run under the live revision's policies
+    assert any(d["kind"] == "NetworkPolicy" and d["metadata"]["name"].endswith(
+        "-migrate-rollback") for d in docs)
+
+
+@needs_helm
+def test_helm_enabled_render_has_one_pre_rollback_downgrade_job() -> None:
+    docs = _rendered(*ENABLED)
+    jobs = _rollback_jobs(docs)
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job["metadata"]["annotations"]["helm.sh/hook"] == "pre-rollback"
+    assert job["metadata"]["annotations"]["helm.sh/hook-delete-policy"] == "before-hook-creation"
+    assert job["spec"]["backoffLimit"] == 0
+    pod = job["spec"]["template"]["spec"]
+    assert pod["restartPolicy"] == "Never" and pod["automountServiceAccountToken"] is False
+    (init,), (main,) = pod["initContainers"], pod["containers"]
+    ci = yaml.safe_load((CHART / "ci" / "test-values.yaml").read_text(encoding="utf-8"))
+    assert init["image"].endswith("@" + ci["migrations"]["image"]["digest"])  # target image
+    assert main["image"].endswith("@" + FAKE_DIGEST)                          # newer image
+    assert main["command"][-2:] == ["--downgrade-to-head-of", "/shared/target-head"]
+    assert init["command"][-1] == "/shared/target-head"
+    assert {"name": "DATABASE_URL_FILE", "value": "/run/secrets/owner/dsn"} in main["env"]
+    for container in (init, main):
+        assert container["securityContext"]["readOnlyRootFilesystem"] is True
+        assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    # the rollback pod may reach PostgreSQL, and PostgreSQL admits it
+    postgres = next(d for d in docs if d["kind"] == "NetworkPolicy"
+                    and d["metadata"]["name"].endswith("-postgres"))
+    peers = [p["podSelector"]["matchLabels"]["app.kubernetes.io/component"]
+             for p in postgres["spec"]["ingress"][0]["from"]]
+    assert "migrate-rollback" in peers
+
+
+@needs_helm
+@pytest.mark.parametrize(("extra", "message"), [
+    (["--set", "migrations.rollbackHook.enabled=true"], "rollbackHook.image.digest"),
+    (["--set", "migrations.rollbackHook.enabled=true",
+      "--set", "migrations.rollbackHook.image.digest=latest"], "rollbackHook.image.digest"),
+    (["--set", "migration.rollbackHook.enabled=true"], "migration"),
+    (["--set", "migrations.rollbackHook.enabeld=true"], "enabeld"),
+], ids=["no-digest", "tag-digest", "singular-key-typo", "field-typo"])
+def test_helm_rollback_hook_misconfiguration_fails_closed(extra: list[str],
+                                                          message: str) -> None:
+    result = _helm("template", "pv", "{chart}", "-f", "{ci}", *extra)
+    assert result.returncode != 0
+    assert message in result.stderr, result.stderr

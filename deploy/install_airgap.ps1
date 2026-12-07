@@ -2,29 +2,39 @@
 <#
 .SYNOPSIS
     Verifies and installs a PetroVault-QA air-gap bundle on an offline Windows host
-    (docs/SPEC.md 6.3 install-side contract, amendment A-T20).
+    (docs/SPEC.md 6.3 install-side contract, amendment A-T20 / SPEC 6.5).
 
 .DESCRIPTION
     TRUST BOUNDARY: the archive is untrusted until verified. This script and the release
     public key reach the operator out-of-band (next to the archive; compare the key
     fingerprint with the exporter's). The copies inside the bundle are never executed.
     Nothing from the archive is extracted, loaded or run before it has been verified
-    here, with the verifier embedded below and the operator's key only:
+    here, with the verifier embedded below and the operator's key only.
+
+    SINGLE LOCKED HANDLE (no TOCTOU): the archive is opened exactly once, as one
+    FileStream with FileShare.None (no other process can write, rename or delete it while
+    it is open). The checksum, the verification pass and - after Seek(0) on the same
+    stream - the extraction all read that stream; every extracted byte is hash-checked
+    against the signed manifest as it is written. The pathname is never reopened.
 
     1. Archive checksum (<archive>.tar.sha256) when present.
-    2. PRE-EXTRACTION, reading the archive as data (.NET TarReader): the release
+    2. PRE-EXTRACTION, reading the stream as data (.NET TarReader): the release
        manifest's Ed25519 signature (Python `cryptography` or OpenSSL 3); the release
        policy (product, version, digest-pinned images, safe paths, the CycloneDX SBOM of
        every image and of the wheelhouse listed); the member list (one top directory
        petrovault-airgap-<version>, regular files and directories only, no duplicates,
        exactly the listed files); the SHA-256 and size of every member.
-    3. Extraction into an empty directory.
+    3. Extraction from the same stream into an empty directory (exclusive creates).
     4. POST-EXTRACTION, before any use: every file's SHA-256 on disk again, no unlisted or
-       missing files, no reparse points, SBOMs are CycloneDX JSON, images.lock.json pins
-       exactly the signed images. On any failure the extracted tree is deleted.
-    5. docker load -> every pinned digest resolves -> .env + local secrets -> every
-       Compose image resolves to repository@sha256:<64 hex> -> docker compose up -d
-       --no-build --pull never (unless -NoStart).
+       missing files, no reparse points, SBOMs pass the strict CycloneDX schema gate,
+       images.lock.json pins exactly the signed images.
+    5. docker load -> every pinned digest resolves -> .env + local secrets -> no ambient
+       *_IMAGE/_REPO/_DIGEST override differs from the signed release.env ->
+       `docker compose config --images` equals the signed image set exactly ->
+       docker compose up -d --no-build --pull never (unless -NoStart).
+
+    CLEANUP (SPEC 6.5): on ANY failure - before or after verification, including
+    docker load or Compose errors - the extracted tree is deleted (try/catch/finally).
 
 .PARAMETER Archive
     petrovault-airgap-<version>.tar
@@ -37,7 +47,7 @@
 
 .PARAMETER Verifier
     auto (Python with `cryptography` if present, else OpenSSL), python or openssl.
-    Only the signature check differs; members and hashes are always checked in .NET.
+    Only the signature check differs; members, hashes and SBOMs are always checked in .NET.
 
 .PARAMETER Python
     Python interpreter used for the embedded signature check.
@@ -62,8 +72,13 @@ $ManifestName = "release-manifest.json"
 $SigName = "release-manifest.json.sig"
 $DigestRef = '^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?[a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$'
 $Segment = '^[A-Za-z0-9._-]+$'
+$CycloneDxSpecVersions = @("1.4", "1.5", "1.6", "1.7")
+$CycloneDxComponentTypes = @("application", "framework", "library", "container", "platform",
+    "operating-system", "device", "device-driver", "firmware", "file", "machine-learning-model",
+    "data", "cryptographic-asset")
 $script:Extracted = $null
 $script:Work = $null
+$script:Completed = $false
 
 function Assert-LastExit([string]$Step) {
     if ($LASTEXITCODE -ne 0) { throw "Step failed ($Step) with exit code $LASTEXITCODE" }
@@ -82,18 +97,61 @@ function Get-RequiredSbom([string[]]$Images) {
     return [string[]]@($names | Sort-Object -CaseSensitive)
 }
 
-function Get-StreamHash([IO.Stream]$Stream) {
+# SHA-256 + length of a stream; optionally copies every block to $Sink as it is hashed.
+function Get-StreamHash([IO.Stream]$Stream, [IO.Stream]$Sink = $null) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         $buffer = New-Object byte[] (1MB)
         $total = [long]0
         while (($n = $Stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
             [void]$sha.TransformBlock($buffer, 0, $n, $null, 0)
+            if ($null -ne $Sink) { $Sink.Write($buffer, 0, $n) }
             $total += $n
         }
         [void]$sha.TransformFinalBlock([byte[]]::new(0), 0, 0)
         return @{ Hash = [Convert]::ToHexString($sha.Hash).ToLowerInvariant(); Bytes = $total }
     } finally { $sha.Dispose() }
+}
+
+# Strict structural CycloneDX JSON gate (same rules as deploy/scripts/airgap_bundle.py),
+# on System.Text.Json so JSON types are exact (no number/boolean/date coercion).
+function Get-CycloneDxProblem([byte[]]$Bytes) {
+    try {
+        $text = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes)   # strict UTF-8
+        $docu = [Text.Json.JsonDocument]::Parse($text, [Text.Json.JsonDocumentOptions]::new())
+    } catch { return "not JSON" }
+    try {
+        $root = $docu.RootElement
+        $Kind = [Text.Json.JsonValueKind]
+        if ($root.ValueKind -ne $Kind::Object) { return "bomFormat is not CycloneDX" }
+        $p = [Text.Json.JsonElement]::new()
+        if (-not $root.TryGetProperty("bomFormat", [ref]$p) -or $p.ValueKind -ne $Kind::String -or
+            $p.GetString() -cne "CycloneDX") { return "bomFormat is not CycloneDX" }
+        if (-not $root.TryGetProperty("specVersion", [ref]$p) -or $p.ValueKind -ne $Kind::String -or
+            $p.GetString() -cnotin $CycloneDxSpecVersions) {
+            return "specVersion is not one of $($CycloneDxSpecVersions -join ', ')"
+        }
+        $n = [long]0
+        if (-not $root.TryGetProperty("version", [ref]$p) -or $p.ValueKind -ne $Kind::Number -or
+            $p.GetRawText() -cnotmatch '^[0-9]+$' -or -not $p.TryGetInt64([ref]$n) -or $n -lt 1) {
+            return "version is not an integer >= 1"
+        }
+        if (-not $root.TryGetProperty("metadata", [ref]$p) -or $p.ValueKind -ne $Kind::Object) {
+            return "metadata is not an object"
+        }
+        if (-not $root.TryGetProperty("components", [ref]$p) -or $p.ValueKind -ne $Kind::Array) {
+            return "components is not an array"
+        }
+        foreach ($c in $p.EnumerateArray()) {
+            if ($c.ValueKind -ne $Kind::Object) { return "a component is not an object" }
+            $f = [Text.Json.JsonElement]::new()
+            if (-not $c.TryGetProperty("name", [ref]$f) -or $f.ValueKind -ne $Kind::String -or
+                $f.GetString().Length -eq 0) { return "a component has no name" }
+            if (-not $c.TryGetProperty("type", [ref]$f) -or $f.ValueKind -ne $Kind::String -or
+                $f.GetString() -cnotin $CycloneDxComponentTypes) { return "a component has an invalid type" }
+        }
+        return $null
+    } finally { $docu.Dispose() }
 }
 
 # Ed25519 signature over the exact manifest bytes, with the operator's key only.
@@ -133,7 +191,8 @@ function Read-VerifiedManifest([byte[]]$Data) {
         if ($rel -isnot [string] -or -not (Test-SafePath $rel) -or $rel -in @($ManifestName, $SigName) -or $listed.ContainsKey($rel)) {
             throw "unsafe, reserved or duplicate path in release manifest: $rel"
         }
-        if ($e["sha256"] -isnot [string] -or $e["sha256"] -cnotmatch '^[0-9a-f]{64}$' -or $e["bytes"] -isnot [long] -or $e["bytes"] -lt 0) {
+        if ($e["sha256"] -isnot [string] -or $e["sha256"] -cnotmatch '^[0-9a-f]{64}$' -or
+            ($e["bytes"] -isnot [long] -and $e["bytes"] -isnot [int]) -or $e["bytes"] -lt 0) {
             throw "bad hash/size for $rel"
         }
         $listed[$rel] = @{ Hash = $e["sha256"]; Bytes = [long]$e["bytes"] }
@@ -159,10 +218,12 @@ function Assert-SameSet([string[]]$Actual, [string[]]$Expected, [string]$What) {
     }
 }
 
+$ExitCode = 1
+$ArchiveStream = $null
 try {
-    $Archive = (Resolve-Path -LiteralPath $Archive).Path
     $ReleasePublicKey = (Resolve-Path -LiteralPath $ReleasePublicKey).Path
     $InstallDir = [IO.Path]::GetFullPath($InstallDir)
+    $ShaFile = "$((Resolve-Path -LiteralPath $Archive).Path).sha256"
 
     # ---------------------------------------------------------- choose the verifier
     $HavePython = $false
@@ -182,23 +243,26 @@ try {
     $script:Work = Join-Path ([IO.Path]::GetTempPath()) ("pv-airgap-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $script:Work | Out-Null
 
+    # The ONLY open of the archive: one stream, no concurrent writers/renames/deletes.
+    $ArchiveStream = [IO.FileStream]::new((Resolve-Path -LiteralPath $Archive).Path,
+        [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+
     # ------------------------------------------- 1. archive checksum (when shipped)
-    $ShaFile = "$Archive.sha256"
     if (Test-Path -LiteralPath $ShaFile) {
         $expected = ((Get-Content -Raw -LiteralPath $ShaFile).Trim() -split '\s+')[0].ToLower()
-        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash.ToLower()
-        if ($expected -ne $actual) { throw "archive checksum mismatch: $Archive" }
+        $actual = (Get-StreamHash $ArchiveStream).Hash
+        if ($expected -ne $actual) { throw "archive checksum mismatch" }
         Write-Host "archive checksum OK"
     }
 
-    # -------------------- 2. pre-extraction verification (archive read as data only)
+    # -------------------- 2. pre-extraction verification (stream read as data only)
+    [void]$ArchiveStream.Seek(0, [IO.SeekOrigin]::Begin)
     $Top = $null
     $Members = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $ManifestBytes = $null; $SigBytes = $null
-    $stream = [IO.File]::OpenRead($Archive)
+    $reader = [Formats.Tar.TarReader]::new($ArchiveStream, $true)
     try {
-        $reader = [Formats.Tar.TarReader]::new($stream, $false)
         while ($null -ne ($entry = $reader.GetNextEntry())) {
             $name = $entry.Name.TrimEnd("/")
             if ($null -eq $Top) {
@@ -223,15 +287,16 @@ try {
                 $Members[$rel] = Get-StreamHash $data   # compared only once the signature holds
             }
         }
-    } finally { $stream.Dispose() }
+    } finally { $reader.Dispose() }
     if ($null -eq $Top) { throw "archive is empty" }
     if ($null -eq $ManifestBytes -or $null -eq $SigBytes -or $SigBytes.Length -ne 64) {
         throw "release manifest or signature missing from archive"
     }
     $VerifiedManifest = Join-Path $script:Work "manifest"
+    $VerifiedSig = Join-Path $script:Work "sig"
     [IO.File]::WriteAllBytes($VerifiedManifest, $ManifestBytes)
-    [IO.File]::WriteAllBytes((Join-Path $script:Work "sig"), $SigBytes)
-    Confirm-Signature $VerifiedManifest (Join-Path $script:Work "sig")
+    [IO.File]::WriteAllBytes($VerifiedSig, $SigBytes)
+    Confirm-Signature $VerifiedManifest $VerifiedSig
     Write-Host "signature OK"
     $Policy = Read-VerifiedManifest $ManifestBytes
     if ($Top -cne "petrovault-airgap-$($Policy.Manifest['version'])") {
@@ -244,19 +309,58 @@ try {
     }
     Write-Host "archive OK before extraction: $($Policy.Listed.Count) files hash-verified"
 
-    # -------------------------------------------- 3. extract into a clean directory
+    # ---------------- 3. extract from the SAME locked stream into a clean directory
     if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -Force -LiteralPath $InstallDir | Select-Object -First 1)) {
         throw "Install directory is not empty: $InstallDir"
     }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    $script:Extracted = Join-Path $InstallDir $Top
-    [Formats.Tar.TarFile]::ExtractToDirectory($Archive, $InstallDir, $false)
-    $Bundle = $script:Extracted
+    $Bundle = Join-Path $InstallDir $Top
+    [void][IO.Directory]::CreateDirectory($Bundle)
+    $script:Extracted = $Bundle
+    $Expected = [Collections.Generic.Dictionary[string, object]]::new($Policy.Listed, [StringComparer]::Ordinal)
+    foreach ($pair in @(@($ManifestName, $ManifestBytes), @($SigName, $SigBytes))) {
+        $Expected[$pair[0]] = @{ Hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$pair[1])).ToLowerInvariant()
+                                 Bytes = [long]$pair[1].Length }
+    }
+    $Written = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    [void]$ArchiveStream.Seek(0, [IO.SeekOrigin]::Begin)
+    $reader = [Formats.Tar.TarReader]::new($ArchiveStream, $true)
+    try {
+        while ($null -ne ($entry = $reader.GetNextEntry())) {
+            $name = $entry.Name.TrimEnd("/")
+            if ($name -eq $Top -and $entry.EntryType -eq [Formats.Tar.TarEntryType]::Directory) { continue }
+            if (-not $name.StartsWith("$Top/") -or -not (Test-SafePath $name.Substring($Top.Length + 1))) {
+                throw "archive changed after verification: unsafe member $($entry.Name)"
+            }
+            $rel = $name.Substring($Top.Length + 1)
+            $dest = Join-Path $Bundle ($rel.Replace("/", [IO.Path]::DirectorySeparatorChar))
+            if ($entry.EntryType -eq [Formats.Tar.TarEntryType]::Directory) {
+                [void][IO.Directory]::CreateDirectory($dest); continue
+            }
+            if ($entry.EntryType -notin @([Formats.Tar.TarEntryType]::RegularFile, [Formats.Tar.TarEntryType]::V7RegularFile) -or
+                $Written.Contains($rel) -or -not $Expected.ContainsKey($rel)) {
+                throw "archive changed after verification: $rel"
+            }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+            $out = [IO.FileStream]::new($dest, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try {
+                $data = if ($null -ne $entry.DataStream) { $entry.DataStream } else { [IO.MemoryStream]::new() }
+                $got = Get-StreamHash $data $out
+            } finally { $out.Dispose() }
+            if ($got.Hash -cne $Expected[$rel].Hash -or $got.Bytes -ne $Expected[$rel].Bytes) {
+                throw "hash mismatch (while extracting): $rel"
+            }
+            [void]$Written.Add($rel)
+        }
+    } finally { $reader.Dispose() }
+    if ($Written.Count -ne $Expected.Count) { throw "archive changed after verification: members missing" }
+    $ArchiveStream.Dispose(); $ArchiveStream = $null
 
     # ----------------------- 4. post-extraction verification (before anything is used)
-    $onDisk = [IO.File]::ReadAllBytes((Join-Path $Bundle $ManifestName))
-    if (-not [Linq.Enumerable]::SequenceEqual($onDisk, $ManifestBytes)) { throw "extracted manifest differs from the verified one" }
-    Confirm-Signature (Join-Path $Bundle $ManifestName) (Join-Path $Bundle $SigName)
+    foreach ($pair in @(@($ManifestName, $ManifestBytes), @($SigName, $SigBytes))) {
+        $onDisk = [IO.File]::ReadAllBytes((Join-Path $Bundle $pair[0]))
+        if (-not [Linq.Enumerable]::SequenceEqual($onDisk, [byte[]]$pair[1])) { throw "extracted $($pair[0]) differs from the verified one" }
+    }
     $present = @()
     foreach ($item in Get-ChildItem -Recurse -Force -LiteralPath $Bundle) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "link or reparse point in extracted bundle: $($item.Name)" }
@@ -270,73 +374,95 @@ try {
         if ($got.Hash -cne $Policy.Listed[$rel].Hash) { throw "hash mismatch (on disk): $rel" }
     }
     foreach ($rel in $Policy.Sboms) {
-        $doc = $null
-        try { $doc = Get-Content -Raw -LiteralPath (Join-Path $Bundle $rel) | ConvertFrom-Json -AsHashtable } catch { $doc = $null }
-        if ($doc -isnot [hashtable] -or $doc["bomFormat"] -cne "CycloneDX" -or $doc["specVersion"] -isnot [string]) {
-            throw "SBOM is not CycloneDX JSON: $rel"
-        }
+        $problem = Get-CycloneDxProblem ([IO.File]::ReadAllBytes((Join-Path $Bundle $rel)))
+        if ($problem) { throw "SBOM is not CycloneDX JSON ($problem): $rel" }
     }
     $Lock = Get-Content -Raw -LiteralPath (Join-Path $Bundle "images.lock.json") | ConvertFrom-Json
+    $SignedImages = [string[]]@($Policy.Images | Sort-Object -Unique -CaseSensitive)
     $lockImages = [string[]]@($Lock.images | Sort-Object -Unique -CaseSensitive)
-    if (($lockImages -join "|") -cne ([string[]]@($Policy.Images | Sort-Object -Unique -CaseSensitive) -join "|")) {
+    if (($lockImages -join "|") -cne ($SignedImages -join "|")) {
         throw "images.lock.json does not pin exactly the signed images"
     }
-    Write-Host "bundle OK after extraction: $($present.Count) files hash-verified, $($Policy.Sboms.Count) SBOMs"
-    $script:Extracted = $null   # verified: keep it from here on
+    Write-Host "bundle OK after extraction: $($present.Count) files hash-verified, $($Policy.Sboms.Count) SBOMs CycloneDX-valid"
+
+    # ------------------------ 5. load images and confirm every pinned digest resolves
+    # (any failure from here on still removes the extracted tree: see finally)
+    foreach ($tarFile in Get-ChildItem -LiteralPath (Join-Path $Bundle "images") -Filter *.tar) {
+        docker load -i $tarFile.FullName;                         Assert-LastExit "docker load $($tarFile.Name)"
+    }
+    foreach ($Image in $SignedImages) {
+        docker image inspect $Image *> $null
+        if ($LASTEXITCODE -ne 0) { throw "Loaded images do not provide pinned digest $Image" }
+    }
+    Write-Host "all $($SignedImages.Count) pinned images present"
+
+    # .env (pinned digests) + local PKI/secrets
+    $EnvFile = Join-Path $Bundle ".env"
+    # LF only (as install_airgap.sh): a CRLF .env.example must not yield a mixed-ending .env
+    $EnvText = (Get-Content -Raw -LiteralPath (Join-Path $Bundle ".env.example")) -replace "`r`n?", "`n"
+    $SignedEnv = @{}
+    foreach ($line in (Get-Content -LiteralPath (Join-Path $Bundle "release.env") | Where-Object { $_ -match '^[A-Z_]+=' })) {
+        $var = $line.Split("=")[0]
+        $SignedEnv[$var] = $line.Substring($var.Length + 1)
+        if ($EnvText -match "(?m)^#?$var=.*$") { $EnvText = [regex]::Replace($EnvText, "(?m)^#?$var=.*$", $line) }
+        else { $EnvText = $EnvText.TrimEnd() + "`n$line`n" }
+    }
+    Set-Content -LiteralPath $EnvFile -Value $EnvText -Encoding utf8NoBOM -NoNewline
+
+    if (-not (Test-Path -LiteralPath (Join-Path $Bundle "secrets/db_api_dsn"))) {
+        $ApiImage = $Lock.services.api
+        docker run --rm --network none -v "${Bundle}:/work" -w /work --entrypoint python $ApiImage scripts/init_secrets.py --out /work
+        Assert-LastExit "generate local PKI and secrets"
+    }
+
+    # Process environment variables take precedence over --env-file in Compose, so an
+    # ambient *_IMAGE / *_IMAGE_REPO / *_IMAGE_DIGEST could swap a signed image for another,
+    # validly formatted one. Any that differs from the signed release.env is rejected; the
+    # rest are cleared so Compose sees only the signed values.
+    foreach ($item in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^[A-Za-z_][A-Za-z0-9_]*_IMAGE(_REPO|_DIGEST)?$' })) {
+        $signed = if ($SignedEnv.ContainsKey($item.Name)) { $SignedEnv[$item.Name] } else { $null }
+        if ($item.Value -cne $signed) {
+            throw "environment variable $($item.Name) overrides the signed release image (remove it and retry)"
+        }
+        Remove-Item -LiteralPath "Env:$($item.Name)"
+    }
+
+    # Every image Compose will run must be EXACTLY one of the signed repository@sha256 refs,
+    # and together they must be exactly the signed set.
+    $ComposeFile = Join-Path $Bundle "docker-compose.prod.yml"
+    $ComposeOut = @(docker compose -f $ComposeFile --env-file $EnvFile config --images)
+    Assert-LastExit "docker compose config (image digest variables unset?)"
+    $ComposeImages = [string[]]@($ComposeOut | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Sort-Object -Unique -CaseSensitive)
+    if ($ComposeImages.Count -eq 0) { throw "docker compose reported no images" }
+    foreach ($Image in $ComposeImages) {
+        if ($Image -cnotmatch $DigestRef) { throw "Compose image is not digest-pinned: $Image" }
+        if ($Image -cnotin $SignedImages) { throw "Compose resolves an image outside the signed release: $Image" }
+    }
+    if (($ComposeImages -join "|") -cne ($SignedImages -join "|")) {
+        throw "Compose images differ from the signed release image set"
+    }
+    Write-Host "compose images match the signed release"
+
+    # ------------------------------------------------- 6. start (no build, no pull)
+    if ($NoStart) {
+        Write-Host "Prepared $Bundle (not started)." -ForegroundColor Green
+    } else {
+        docker compose -f $ComposeFile --env-file $EnvFile up -d --no-build --pull never
+        Assert-LastExit "docker compose up"
+        Write-Host "PetroVault-QA started from $Bundle" -ForegroundColor Green
+        Write-Host "Check: docker compose -f `"$ComposeFile`" --env-file `"$EnvFile`" ps"
+    }
+    $script:Completed = $true
+    $ExitCode = 0
 } catch {
-    if ($script:Extracted -and (Test-Path -LiteralPath $script:Extracted)) {
+    Write-Host "install_airgap: $($_.Exception.Message)" -ForegroundColor Red
+    $ExitCode = 1
+} finally {
+    if ($null -ne $ArchiveStream) { $ArchiveStream.Dispose() }
+    if (-not $script:Completed -and $script:Extracted -and (Test-Path -LiteralPath $script:Extracted)) {
         Remove-Item -Recurse -Force -LiteralPath $script:Extracted
-        Write-Host "removed unverified tree $($script:Extracted)" -ForegroundColor Yellow
+        Write-Host "removed incomplete install $($script:Extracted)" -ForegroundColor Yellow
     }
     if ($script:Work -and (Test-Path -LiteralPath $script:Work)) { Remove-Item -Recurse -Force -LiteralPath $script:Work }
-    Write-Host "install_airgap: $($_.Exception.Message)" -ForegroundColor Red
-    exit 1
 }
-Remove-Item -Recurse -Force -LiteralPath $script:Work
-
-# ------------------------ 5. load images and confirm every pinned digest resolves
-foreach ($tarFile in Get-ChildItem -LiteralPath (Join-Path $Bundle "images") -Filter *.tar) {
-    docker load -i $tarFile.FullName;                         Assert-LastExit "docker load $($tarFile.Name)"
-}
-foreach ($Image in $Lock.images) {
-    docker image inspect $Image *> $null
-    if ($LASTEXITCODE -ne 0) { throw "Loaded images do not provide pinned digest $Image" }
-}
-Write-Host "all $(@($Lock.images).Count) pinned images present"
-
-# .env (pinned digests) + local PKI/secrets
-$EnvFile = Join-Path $Bundle ".env"
-Copy-Item -LiteralPath (Join-Path $Bundle ".env.example") -Destination $EnvFile
-$EnvText = Get-Content -Raw -LiteralPath $EnvFile
-foreach ($line in (Get-Content -LiteralPath (Join-Path $Bundle "release.env") | Where-Object { $_ -match '^[A-Z_]+=' })) {
-    $var = $line.Split("=")[0]
-    if ($EnvText -match "(?m)^#?$var=.*$") { $EnvText = [regex]::Replace($EnvText, "(?m)^#?$var=.*$", $line) }
-    else { $EnvText = $EnvText.TrimEnd() + "`n$line`n" }
-}
-Set-Content -LiteralPath $EnvFile -Value $EnvText -Encoding utf8NoBOM -NoNewline
-
-if (-not (Test-Path -LiteralPath (Join-Path $Bundle "secrets/db_api_dsn"))) {
-    $ApiImage = $Lock.services.api
-    docker run --rm --network none -v "${Bundle}:/work" -w /work --entrypoint python $ApiImage scripts/init_secrets.py --out /work
-    Assert-LastExit "generate local PKI and secrets"
-}
-
-# Every image Compose will run must resolve to repository@sha256:<64 hex>.
-$ComposeFile = Join-Path $Bundle "docker-compose.prod.yml"
-$ComposeImages = @(docker compose -f $ComposeFile --env-file $EnvFile config --images | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
-Assert-LastExit "docker compose config (image digest variables unset?)"
-if ($ComposeImages.Count -eq 0) { throw "docker compose reported no images" }
-foreach ($Image in $ComposeImages) {
-    if ($Image -cnotmatch $DigestRef) { throw "Compose image is not digest-pinned: $Image" }
-}
-Write-Host "compose images digest-pinned"
-
-# 6. start (no build, no pull)
-if ($NoStart) {
-    Write-Host "Prepared $Bundle (not started)." -ForegroundColor Green
-    return
-}
-docker compose -f $ComposeFile --env-file $EnvFile up -d --no-build --pull never
-Assert-LastExit "docker compose up"
-Write-Host "PetroVault-QA started from $Bundle" -ForegroundColor Green
-Write-Host "Check: docker compose -f `"$ComposeFile`" --env-file `"$EnvFile`" ps"
+exit $ExitCode

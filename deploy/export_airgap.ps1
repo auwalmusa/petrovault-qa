@@ -115,6 +115,19 @@ if (-not (Test-Path -LiteralPath $ImageLock)) {
     throw "Image lock not found: $ImageLock (run deploy/scripts/build_images.ps1 or pass -Build)"
 }
 
+# LF only: a lock written on Windows (or checked out with core.autocrlf) may carry CRLF,
+# which the POSIX installer reads line-wise. Normalize it in place before it is read,
+# copied into the bundle and sealed; `seal` refuses to sign one that still has a CR.
+$ImageLock = (Resolve-Path -LiteralPath $ImageLock).Path   # [IO.File] ignores Set-Location
+$LockBytes = [IO.File]::ReadAllBytes($ImageLock)
+if ([Array]::IndexOf($LockBytes, [byte]13) -ge 0 -and $DryRun) {
+    Write-Host "  CRLF line endings in $ImageLock - a real export normalizes it to LF"
+} elseif ([Array]::IndexOf($LockBytes, [byte]13) -ge 0) {
+    $LockText = [Text.UTF8Encoding]::new($false, $true).GetString($LockBytes).TrimStart([char]0xFEFF)
+    [IO.File]::WriteAllText($ImageLock, ($LockText -replace "`r`n?", "`n"), [Text.UTF8Encoding]::new($false))
+    Write-Host "  normalized CRLF -> LF: $ImageLock"
+}
+
 # Digest-pinned images only
 $Lock = Get-Content -Raw -LiteralPath $ImageLock | ConvertFrom-Json
 $Images = @($Lock.images)
@@ -226,7 +239,20 @@ try {
 Copy-Item -LiteralPath (Join-Path $RepoRoot "backend/requirements.lock") -Destination $ExportDir
 & $Python $Helper wheelhouse --dir $WheelsDir --lock (Join-Path $ExportDir "requirements.lock")
 Assert-LastExit "wheelhouse hash check"
-Invoke-Sbom "dir:$WheelsDir" (Join-Path $SbomDir "sbom_wheelhouse.json") $WheelsDir
+# syft does not catalog .whl archives in a directory scan (it reads installed
+# *.dist-info metadata), so it scans each wheel's dist-info/METADATA, extracted into a
+# scratch directory that is never shipped; then every wheel must be in the SBOM.
+$WheelScanDir = "$ExportDir.wheel-scan"
+if (Test-Path -LiteralPath $WheelScanDir) { Remove-Item -Recurse -Force -LiteralPath $WheelScanDir }
+try {
+    & $Python $Helper wheel-metadata --dir $WheelsDir --out $WheelScanDir
+    Assert-LastExit "extract wheel metadata"
+    Invoke-Sbom "dir:$WheelScanDir" (Join-Path $SbomDir "sbom_wheelhouse.json") $WheelScanDir
+} finally {
+    if (Test-Path -LiteralPath $WheelScanDir) { Remove-Item -Recurse -Force -LiteralPath $WheelScanDir }
+}
+& $Python $Helper wheel-sbom-check --dir $WheelsDir --sbom (Join-Path $SbomDir "sbom_wheelhouse.json")
+Assert-LastExit "wheelhouse SBOM completeness"
 
 # -------------------- Compose (production profile only), bootstrap, scripts
 Copy-Item -LiteralPath (Join-Path $DeployDir "docker-compose.prod.yml") -Destination $ExportDir
@@ -278,7 +304,7 @@ if (-not $KeepStaging) { $TarArgs += "--consume" }
 & $Python $Helper @TarArgs;                                   Assert-LastExit "tar"
 
 $ArchiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ArchivePath).Hash.ToLower()
-"$ArchiveHash  $ExportName.tar" | Out-File -FilePath "$ArchivePath.sha256" -Encoding ascii
+[IO.File]::WriteAllText("$ArchivePath.sha256", "$ArchiveHash  $ExportName.tar`n", [Text.Encoding]::ASCII)  # LF: sha256sum -c
 $Fingerprint = & $Python $Helper pubkey --key $ReleaseSigningKey --out (Join-Path $OutputPath "$ExportName.release-signing.pub.pem")
 Assert-LastExit "export release public key"
 # The trusted installers travel out-of-band with the key (never run from the archive).

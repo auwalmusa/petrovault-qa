@@ -20,7 +20,28 @@
         "profile": {"const": "production"}
       }
     },
-    "migrations": {"type": "object", "properties": {"image": {"$ref": "#/definitions/image"}}},
+    "migrations": {
+      "type": "object",
+      "properties": {
+        "image": {"$ref": "#/definitions/image"},
+        "rollbackHook": {
+          "type": "object",
+          "required": ["enabled"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "image": {"$ref": "#/definitions/image"},
+            "backoffLimit": {"type": "integer", "minimum": 0},
+            "activeDeadlineSeconds": {"type": "integer", "minimum": 1},
+            "ttlSecondsAfterFinished": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "migration": {
+      "not": {},
+      "description": "Typo guard: the key is `migrations` (e.g. migrations.rollbackHook.enabled)."
+    },
     "minioBootstrap": {"type": "object", "properties": {"image": {"$ref": "#/definitions/image"}}},
     "api": {"type": "object", "properties": {"image": {"$ref": "#/definitions/image"}}},
     "worker": {"type": "object", "properties": {"image": {"$ref": "#/definitions/image"}}},

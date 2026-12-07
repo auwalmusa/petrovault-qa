@@ -89,23 +89,27 @@ spec:
       ports: [{protocol: TCP, port: 9000}]
     {{- include "pv.np.dns" $root | nindent 4 }}
 {{- end }}
+{{- /* migrate-rollback: always rendered, because the pre-rollback hook runs while the
+current revision's policies are still the live ones. */}}
+{{- range $component := list "migrate" "migrate-rollback" }}
 ---
-# migrate job: egress -> postgres only
+# {{ $component }} job: egress -> postgres only
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ $fn }}-migrate
+  name: {{ $fn }}-{{ $component }}
   labels:
-    {{- include "pv.labels" . | nindent 4 }}
+    {{- include "pv.labels" $root | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      {{- include "pv.selectorLabels" (dict "ctx" $root "component" "migrate") | nindent 6 }}
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" $component) | nindent 6 }}
   policyTypes: [Ingress, Egress]
   egress:
     - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "postgres") | nindent 8 }}
       ports: [{protocol: TCP, port: 5432}]
-    {{- include "pv.np.dns" . | nindent 4 }}
+    {{- include "pv.np.dns" $root | nindent 4 }}
+{{- end }}
 ---
 # minio-bootstrap job: egress -> minio only
 apiVersion: networking.k8s.io/v1
@@ -124,7 +128,7 @@ spec:
       ports: [{protocol: TCP, port: 9000}]
     {{- include "pv.np.dns" . | nindent 4 }}
 ---
-# postgres: ingress from api, worker, scheduler, migrate ; no egress
+# postgres: ingress from api, worker, scheduler, migrate, migrate-rollback ; no egress
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -138,7 +142,7 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        {{- range $p := list "api" "worker" "scheduler" "migrate" }}
+        {{- range $p := list "api" "worker" "scheduler" "migrate" "migrate-rollback" }}
         {{- include "pv.np.peer" (dict "ctx" $root "component" $p) | nindent 8 }}
         {{- end }}
       ports: [{protocol: TCP, port: 5432}]

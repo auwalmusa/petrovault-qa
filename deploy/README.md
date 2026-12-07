@@ -69,9 +69,23 @@ audits have the written decision:
    The `api`, `worker` and `scheduler` pods carry the `wait-for-bootstrap` initContainer
    (`python -m backend.app.db.bootstrap_gate`): the main container starts only when the
    schema is at the exact Alembic head of its own image and the MinIO bootstrap is done.
-5. **Structurally digest-pinned Compose images** (see Security baseline).
+5. **Structurally digest-pinned Compose images** (see Security baseline). The installers
+   also require `docker compose config --images` to equal the signed image set exactly,
+   and refuse ambient `*_IMAGE` / `*_IMAGE_REPO` / `*_IMAGE_DIGEST` shell variables that
+   differ from the signed `release.env` (Compose prefers them over `.env`).
 6. **Verify-before-extract installers** with an embedded verifier, delivered out-of-band.
-7. **Mandatory CycloneDX SBOMs** - no export path skips them; nothing is signed without them.
+   The archive is opened once (Python file object / shell fd 3 / .NET `FileStream` with
+   `FileShare.None`) and verified, then extracted from that same handle with every file
+   hash-checked again; the path is never reopened. On any failure, including `docker
+   load` or Compose errors after verification, the extracted tree is deleted (`EXIT` trap
+   / `try`-`finally`).
+7. **Mandatory CycloneDX SBOMs** - no export path skips them; nothing is signed without
+   them. Exporter and installers enforce the same schema: `bomFormat` CycloneDX,
+   `specVersion` 1.4-1.7, integer `version` >= 1, `metadata` object, `components` array of
+   objects with a non-empty `name` and a valid CycloneDX `type` (OpenSSL path: `jq`, else
+   `python3`, else it refuses).
+8. **Opt-in schema rollback** - `pre-rollback` Alembic downgrade Job, off by default
+   (`migrations.rollbackHook.enabled: false`); see "Rollback and schema recovery".
 
 ## Local production-profile run (Docker Desktop / Linux)
 
@@ -112,7 +126,103 @@ post-install hooks, and the app pods are gated on those hooks); `helm upgrade --
 
 Validation without a cluster:
 `helm lint deploy/helm/petrovault-qa -f deploy/helm/petrovault-qa/ci/test-values.yaml --strict`
-and `helm template ... | kubeconform -strict`.
+and `helm template ... | kubeconform -strict`, both also with
+`--set migrations.rollbackHook.enabled=true --set migrations.rollbackHook.image.digest=sha256:...`
+(`backend/tests/test_deploy_assets.py` runs these through the `alpine/helm` image).
+
+### Rollback and schema recovery (SPEC §6.5.1)
+
+`helm rollback` restores Deployments, not the database. The `pre-upgrade` migrate hook
+moves the schema **forward**; nothing moves it back unless you say so. What protects you
+in every case is the `wait-for-bootstrap` initContainer
+(`backend.app.db.bootstrap_gate`): an api/worker/scheduler pod starts only when the schema
+revision **equals** the Alembic head of its own image — not older, not newer. After a
+rollback across a migration the old pods therefore stay in `Init` (and the Service has no
+ready endpoints) instead of serving traffic against a schema they do not understand; the
+pods of the newer revision that are still running keep serving until replaced. You then
+choose one of the recoveries below. Nothing is ever downgraded automatically.
+
+**Before every `helm upgrade`** take a logical snapshot (the migration may be irreversible
+in practice — a downgrade drops the new tables/columns and the rows in them):
+
+```sh
+kubectl -n petrovault exec petrovault-postgres-0 -c postgres -- sh -c \
+  'PGPASSWORD="$(cat /run/secrets/db_bootstrap_password)" pg_dump -U postgres_bootstrap -d petrovault -Fc' \
+  > petrovault-pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ).dump
+pg_restore --list petrovault-pre-upgrade-<timestamp>.dump > /dev/null   # the dump is readable
+helm -n petrovault history petrovault --max 1                          # note the revision
+```
+
+Store it with the release notes and the revision number; it also captures the SHA-256 audit ledger
+(`prev_hash`/`record_hash`) at that point.
+
+**Why the downgrade hook is opt-in** (`migrations.rollbackHook.enabled: false`): an Alembic
+downgrade is destructive, Helm replays a stored revision's hooks without asking, and a
+mistaken rollback would silently drop data and ledger records written since the upgrade.
+It is therefore an explicit, per-rollback decision. Helm also runs the hooks **of the
+revision you roll back to**, whose image does not contain the newer migrations' downgrade
+scripts — so the Job takes the target head from that revision's image (`target-head`
+initContainer) and runs the downgrade with a newer image you name
+(`migrations.rollbackHook.image`, `python -m backend.app.db.migrate --downgrade-to-head-of`).
+It never upgrades, refuses a revision it does not know or a `base` target, and has
+`backoffLimit: 0`: if it fails, Helm aborts the rollback before touching any workload.
+
+**A. Planned, automatic rollback ("arm" before upgrading).** With revision N running and
+the upgrade's api image digest `sha256:NEW` known:
+
+```sh
+# 1. snapshot (above)
+# 2. arm revision N: same chart + values, plus the hook pointing at the NEW image
+helm upgrade petrovault <chart-of-N> -n petrovault --reuse-values \
+  --set migrations.rollbackHook.enabled=true \
+  --set migrations.rollbackHook.image.digest=sha256:NEW        # -> revision N+1 (no schema change)
+# 3. the real upgrade (disable the hook in the new revision: it is for rolling back TO N+1)
+helm upgrade petrovault <new-chart> -n petrovault --reuse-values \
+  --set migrations.rollbackHook.enabled=false --set api.image.digest=sha256:NEW ...   # -> N+2
+# 4. if it must be undone:
+helm rollback petrovault <N+1> -n petrovault --wait
+#    pre-rollback Job: NEW image downgrades the schema to N's head, then N's pods pass the gate
+kubectl -n petrovault logs job/petrovault-migrate-rollback   # "rollback hook: downgraded ..."
+```
+
+**B. Manual recovery (hook not armed, or it refused).** The old pods are held in `Init`
+by `wait-for-bootstrap`; the database is still at the newer revision.
+
+1. Decide: roll **forward** again (`helm rollback petrovault <newer revision>` — the
+   schema already matches it, pods start), or bring the schema back.
+2. Schema back, keeping the data the downgrade does not drop: run the `migrate-rollback`
+   Job once by hand — rendered from the **rolled-back** revision's chart and values (so
+   `target-head` uses its image), with the newer image doing the downgrade. Do not
+   `helm upgrade` to the old chart for this: its `pre-upgrade` migrate Job would run the
+   old image against the newer schema and fail.
+   ```sh
+   helm -n petrovault get values petrovault -o yaml > target-values.yaml
+   helm template petrovault <chart-of-target> -n petrovault -f target-values.yaml \
+     --set migrations.rollbackHook.enabled=true \
+     --set migrations.rollbackHook.image.digest=sha256:NEW \
+     --show-only templates/jobs.yaml \
+     | kubectl -n petrovault apply -l app.kubernetes.io/component=migrate-rollback -f -
+   kubectl -n petrovault wait --for=condition=complete job/petrovault-migrate-rollback --timeout=15m
+   kubectl -n petrovault logs job/petrovault-migrate-rollback   # "rollback hook: downgraded ..."
+   kubectl -n petrovault delete job/petrovault-migrate-rollback
+   ```
+   The held pods pass `wait-for-bootstrap` as soon as the schema reaches their head.
+3. Schema back **to the snapshot** (the downgrade is refused, or data must match the
+   snapshot exactly): stop writers, restore, then let the gate admit the pods:
+   ```sh
+   kubectl -n petrovault scale deploy/petrovault-api deploy/petrovault-worker \
+     deploy/petrovault-scheduler --replicas=0
+   kubectl -n petrovault exec -i petrovault-postgres-0 -c postgres -- sh -c \
+     'PGPASSWORD="$(cat /run/secrets/db_bootstrap_password)" pg_restore -U postgres_bootstrap -d petrovault --clean --if-exists --exit-on-error' \
+     < petrovault-pre-upgrade-<timestamp>.dump
+   kubectl -n petrovault scale deploy/petrovault-api deploy/petrovault-worker \
+     deploy/petrovault-scheduler --replicas=<configured count>
+   ```
+   Ledger records appended after the snapshot are gone from the database; their WORM
+   checkpoint anchors in MinIO are not. Record the restore in the incident log and run
+   the ledger verification before resuming ingest.
+4. Confirm: `kubectl -n petrovault rollout status deploy/petrovault-api deploy/petrovault-worker`
+   and `/readyz` = ready.
 
 ## Python dependencies
 

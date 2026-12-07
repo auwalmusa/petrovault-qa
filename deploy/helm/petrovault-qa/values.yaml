@@ -67,6 +67,23 @@ migrations:
   resources:
     limits: {cpu: "1", memory: 1Gi}
     requests: {cpu: 100m, memory: 256Mi}
+  # Opt-in `pre-rollback` Alembic downgrade (SPEC 6.5, deploy/README.md "Rollback").
+  # DISABLED by default: a downgrade drops schema objects (and their rows), so it must be
+  # an explicit, per-rollback decision taken after a pg_dump snapshot. Helm runs the
+  # hooks of the revision being rolled back TO, so "arm" a revision before upgrading
+  # past it: re-deploy it with enabled=true and `image` = the image you are about to
+  # upgrade to (it carries the downgrade scripts). The Job reads the target head from
+  # migrations.image and downgrades with rollbackHook.image; it refuses (and the
+  # rollback aborts, unchanged) if either revision is unknown.
+  rollbackHook:
+    enabled: false
+    image:
+      repository: petrovault/api
+      digest: ""                      # sha256:<digest> of the NEWER image (required if enabled)
+      pullPolicy: Never
+    backoffLimit: 0                   # a refused/failed downgrade is never retried blindly
+    activeDeadlineSeconds: 900
+    ttlSecondsAfterFinished: 86400
 
 minioBootstrap:
   image:

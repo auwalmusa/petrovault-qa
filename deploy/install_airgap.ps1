@@ -24,18 +24,21 @@
        every image and of the wheelhouse listed); the member list (one top directory
        petrovault-airgap-<version>, regular files and directories only, no duplicates,
        exactly the listed files); the SHA-256 and size of every member.
+       This pass is strictly streaming (O(1) memory per member): nothing but the manifest
+       and its signature is buffered, and no SBOM is parsed, before the signature holds.
     3. Extraction from the same stream into an empty directory (exclusive creates).
-       The SBOMs are buffered in memory in this pass and must pass the strict,
-       per-specVersion CycloneDX schema gate before the install directory is touched.
     4. POST-EXTRACTION, before any use: every file's SHA-256 on disk again, no unlisted or
-       missing files, no reparse points, images.lock.json pins exactly the signed images.
+       missing files, no reparse points; every required SBOM (now signed, hash-verified
+       and of signed size) passes the strict, per-specVersion CycloneDX schema gate;
+       images.lock.json pins exactly the signed images.
     5. docker load -> every pinned digest resolves -> .env + local secrets -> no ambient
        *_IMAGE/_REPO/_DIGEST override differs from the signed release.env ->
        `docker compose config --images` equals the signed image set exactly ->
        docker compose up -d --no-build --pull never (unless -NoStart).
 
     CLEANUP (SPEC 6.5): on ANY failure - before or after verification, including
-    docker load or Compose errors - the extracted tree is deleted (try/catch/finally).
+    docker load or Compose errors - the extracted tree is deleted (try/catch/finally),
+    and so is the install directory if this run created it.
 
 .PARAMETER Archive
     petrovault-airgap-<version>.tar
@@ -84,10 +87,8 @@ $CycloneDxComponentTypes["1.5"] = $CdxTypes15
 $CycloneDxComponentTypes["1.6"] = $CdxTypes16
 $CycloneDxComponentTypes["1.7"] = $CdxTypes16
 $CycloneDxSpecVersions = @("1.4", "1.5", "1.6", "1.7")
-# SBOMs are buffered in memory during the verification pass (validated before extraction).
-$SbomMember = '^sbom/sbom_[A-Za-z0-9._-]+\.json$'
-$SbomMaxBytes = 64MB
 $script:Extracted = $null
+$script:CreatedInstallDir = $null
 $script:Work = $null
 $script:Completed = $false
 
@@ -274,7 +275,6 @@ try {
     $Members = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $ManifestBytes = $null; $SigBytes = $null
-    $SbomBytes = [Collections.Generic.Dictionary[string, byte[]]]::new([StringComparer]::Ordinal)
     $reader = [Formats.Tar.TarReader]::new($ArchiveStream, $true)
     try {
         while ($null -ne ($entry = $reader.GetNextEntry())) {
@@ -297,14 +297,10 @@ try {
                 if ($entry.Length -gt 64MB) { throw "release manifest has an unexpected size" }
                 $buffer = [IO.MemoryStream]::new(); $data.CopyTo($buffer)
                 if ($rel -eq $ManifestName) { $ManifestBytes = $buffer.ToArray() } else { $SigBytes = $buffer.ToArray() }
-            } elseif ($rel -cmatch $SbomMember) {
-                # kept in memory: hashed now, schema-checked before anything is written
-                if ($entry.Length -gt $SbomMaxBytes) { throw "SBOM has an unexpected size: $rel" }
-                $buffer = [IO.MemoryStream]::new()
-                $Members[$rel] = Get-StreamHash $data $buffer
-                $SbomBytes[$rel] = $buffer.ToArray()
             } else {
-                $Members[$rel] = Get-StreamHash $data   # compared only once the signature holds
+                # streamed: SHA-256 + byte count only (SBOMs included), compared - and the
+                # SBOMs parsed - only once the signature holds
+                $Members[$rel] = Get-StreamHash $data
             }
         }
     } finally { $reader.Dispose() }
@@ -327,21 +323,16 @@ try {
         $want = $Policy.Listed[$rel]; $got = $Members[$rel]
         if ($got.Hash -cne $want.Hash -or $got.Bytes -ne $want.Bytes) { throw "hash mismatch (in archive): $rel" }
     }
-    # Strict CycloneDX gate over the in-memory (hash-verified) SBOM bytes, BEFORE the
-    # install directory is created or written to.
-    foreach ($rel in $Policy.Sboms) {
-        if (-not $SbomBytes.ContainsKey($rel)) { throw "required SBOM missing from archive: $rel" }
-        $problem = Get-CycloneDxProblem $SbomBytes[$rel]
-        if ($problem) { throw "SBOM is not CycloneDX JSON ($problem): $rel" }
-    }
-    $SbomBytes.Clear()
-    Write-Host "archive OK before extraction: $($Policy.Listed.Count) files hash-verified, $($Policy.Sboms.Count) SBOMs CycloneDX-valid"
+    Write-Host "archive OK before extraction: $($Policy.Listed.Count) files hash-verified"
 
     # ---------------- 3. extract from the SAME locked stream into a clean directory
     if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -Force -LiteralPath $InstallDir | Select-Object -First 1)) {
         throw "Install directory is not empty: $InstallDir"
     }
-    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    if (-not (Test-Path -LiteralPath $InstallDir)) {
+        New-Item -ItemType Directory -Path $InstallDir | Out-Null
+        $script:CreatedInstallDir = $InstallDir   # removed again by finally on failure
+    }
     $Bundle = Join-Path $InstallDir $Top
     [void][IO.Directory]::CreateDirectory($Bundle)
     $script:Extracted = $Bundle
@@ -401,15 +392,23 @@ try {
         try { $got = Get-StreamHash $fs } finally { $fs.Dispose() }
         if ($got.Hash -cne $Policy.Listed[$rel].Hash) { throw "hash mismatch (on disk): $rel" }
     }
-    # (SBOMs were schema-checked in memory before extraction; the hashes above prove the
-    # files on disk are those same bytes.)
+    # Strict CycloneDX gate, only now that the signature holds: each required SBOM is read
+    # once (its size is signed), its SHA-256 is re-checked over exactly the bytes that are
+    # parsed, and any failure leaves through finally (tree and created directory removed).
+    foreach ($rel in $Policy.Sboms) {
+        $sbomBytes = [IO.File]::ReadAllBytes((Join-Path $Bundle $rel))
+        $sbomHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sbomBytes)).ToLowerInvariant()
+        if ($sbomHash -cne $Policy.Listed[$rel].Hash) { throw "hash mismatch (on disk): $rel" }
+        $problem = Get-CycloneDxProblem $sbomBytes
+        if ($problem) { throw "SBOM is not CycloneDX JSON ($problem): $rel" }
+    }
     $Lock = Get-Content -Raw -LiteralPath (Join-Path $Bundle "images.lock.json") | ConvertFrom-Json
     $SignedImages = [string[]]@($Policy.Images | Sort-Object -Unique -CaseSensitive)
     $lockImages = [string[]]@($Lock.images | Sort-Object -Unique -CaseSensitive)
     if (($lockImages -join "|") -cne ($SignedImages -join "|")) {
         throw "images.lock.json does not pin exactly the signed images"
     }
-    Write-Host "bundle OK after extraction: $($present.Count) files hash-verified"
+    Write-Host "bundle OK after extraction: $($present.Count) files hash-verified, $($Policy.Sboms.Count) SBOMs CycloneDX-valid"
 
     # ------------------------ 5. load images and confirm every pinned digest resolves
     # (any failure from here on still removes the extracted tree: see finally)
@@ -495,6 +494,10 @@ try {
     if (-not $script:Completed -and $script:Extracted -and (Test-Path -LiteralPath $script:Extracted)) {
         Remove-Item -Recurse -Force -LiteralPath $script:Extracted
         Write-Host "removed incomplete install $($script:Extracted)" -ForegroundColor Yellow
+    }
+    if (-not $script:Completed -and $script:CreatedInstallDir -and (Test-Path -LiteralPath $script:CreatedInstallDir) -and
+        -not (Get-ChildItem -Force -LiteralPath $script:CreatedInstallDir | Select-Object -First 1)) {
+        Remove-Item -Force -LiteralPath $script:CreatedInstallDir
     }
     if ($script:Work -and (Test-Path -LiteralPath $script:Work)) { Remove-Item -Recurse -Force -LiteralPath $script:Work }
 }

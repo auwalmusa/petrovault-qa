@@ -651,7 +651,11 @@ def test_sh_installer_routes_every_bundle_text_reader_through_lf() -> None:
     for name in ("images.lock.json", "release.env", ".env.example"):
         for line in text.splitlines():
             if f'"$BUNDLE/{name}"' in line and not line.lstrip().startswith("#"):
-                assert f'lf "$BUNDLE/{name}"' in line, line
+                # lock_images reads through lf itself (jq treats CR as JSON whitespace)
+                assert f'lf "$BUNDLE/{name}"' in line or \
+                    f'lock_images "$BUNDLE/{name}"' in line, line
+    lock_images = text.split("\nlock_images() {", 1)[1].split("\n}\n", 1)[0]
+    assert "else\n        lf \"$1\" | awk" in lock_images
     assert 'M=$WORK/manifest.lf' in text
 
 
@@ -1061,8 +1065,13 @@ def test_seal_rejects_a_component_type_newer_than_the_spec_version(
 def _signed_with_bad_sbom(release: Release, doc: object) -> Path:
     """A bundle whose bad SBOM IS correctly listed, hashed and signed with the trusted
     key (seal would refuse it): only the installers' own schema gate can stop it."""
+    return _signed_with_sbom_bytes(release, json.dumps(doc).encode())
+
+
+def _signed_with_sbom_bytes(release: Release, data: bytes,
+                            signer: Release | None = None) -> Path:
+    """As _signed_with_bad_sbom, with raw SBOM bytes; `signer` re-signs with another key."""
     def tamper(stage: Path) -> None:
-        data = json.dumps(doc).encode()
         (stage / API_SBOM).write_bytes(data)
 
         def relist(manifest: dict[str, Any]) -> None:
@@ -1070,7 +1079,7 @@ def _signed_with_bad_sbom(release: Release, doc: object) -> Path:
                 if entry["path"] == API_SBOM:
                     entry["sha256"] = hashlib.sha256(data).hexdigest()
                     entry["bytes"] = len(data)
-        _resign(release, relist)(stage)
+        _resign(signer or release, relist)(stage)
     return release.sealed_archive(tamper)
 
 
@@ -1265,12 +1274,12 @@ def test_openssl_installer_verifies_everything_in_staging_before_the_move() -> N
     steps = ['tar -xf "$A" -C "$STAGE"', 'find "$STAGE" -mindepth 1 ! -type f ! -type d',
              'cmp -s "$WORK/expected-tree" "$WORK/staged-tree"',
              'sha256sum --quiet --strict -c "$WORK/listed"', 'check_sboms "$STAGED"',
-             'lf "$STAGED/images.lock.json"', 'mv "$STAGED" "$EXTRACTED"']
+             'lock_images "$STAGED/images.lock.json"', 'mv -T "$STAGED" "$DEST"']
     positions = [openssl.index(step) for step in steps]
     assert positions == sorted(positions), steps
-    # $EXTRACTED (removed by cleanup) is only set once the target path is known to be free
-    move = openssl[openssl.index('[ ! -e "$TARGET/$TOP" ]'):]
-    assert move.index('EXTRACTED="$TARGET/$TOP"') < move.index('mv "$STAGED"')
+    # $EXTRACTED (removed by cleanup) is only owned once the atomic mkdir claimed it
+    move = openssl[openssl.index('mkdir "$DEST"'):]
+    assert move.index("TARGET_CREATED=1 EXTRACTED=$DEST") < move.index('mv -T "$STAGED"')
     cleanup = shell.split("cleanup() {", 1)[1].split("\n}", 1)[0]
     assert 'rm -rf "$WORK"' in cleanup   # staging lives under $WORK
 
@@ -1588,3 +1597,301 @@ def test_helm_rollback_hook_misconfiguration_fails_closed(extra: list[str],
     result = _helm("template", "pv", "{chart}", "-f", "{ci}", *extra)
     assert result.returncode != 0
     assert message in result.stderr, result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Codex audit of 364b420: lockfile scope, atomic target ownership and resilient cleanup,
+# single-document jq SBOM gate, post-signature (non-buffered) SBOM gate in install_airgap.ps1.
+
+SH_TEXT = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8")
+PS1_TEXT = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
+DIGEST_A = TEST_IMAGES["api"]
+DIGEST_B = TEST_IMAGES["postgres"]
+
+
+def _sh_function(name: str) -> str:
+    """The source of one shell function of install_airgap.sh (up to its closing brace)."""
+    start = SH_TEXT.index(f"\n{name}() {{") + 1
+    return SH_TEXT[start:SH_TEXT.index("\n}\n", start) + 3]
+
+
+def _lock_with_images_outside_the_array(release: Release) -> Path:
+    """Signed bundle whose lock pins only the api image in `images`; the other signed
+    digest appears only in `services` and an unrelated key. A substring scan of the
+    whole file sees the full signed set - only a check scoped to `images` refuses it."""
+    def tamper(stage: Path) -> None:
+        data = json.dumps({"version": BUNDLE_VERSION, "images": [DIGEST_A],
+                           "services": TEST_IMAGES, "decoy": [DIGEST_B]},
+                          indent=2).encode()
+        (stage / "images.lock.json").write_bytes(data)
+
+        def relist(manifest: dict[str, Any]) -> None:
+            for entry in manifest["files"]:
+                if entry["path"] == "images.lock.json":
+                    entry["sha256"] = hashlib.sha256(data).hexdigest()
+                    entry["bytes"] = len(data)
+        _resign(release, relist)(stage)
+    return release.sealed_archive(tamper)
+
+
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_lock_check_ignores_digests_outside_the_images_array(
+        kind: str, verifier: str, tmp_path: Path) -> None:
+    """(a) Finding 1: digest strings elsewhere in images.lock.json cannot satisfy it."""
+    release = Release(tmp_path)
+    result, log, target = _run_installer(kind, verifier, release,
+                                         _lock_with_images_outside_the_array(release))
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "signature OK" in output, output          # signed: only the lock check stops it
+    assert "images.lock.json does not pin exactly the signed images" in output, output
+    assert not log.exists(), "docker was invoked for a bundle with a mismatched lock"
+    assert not (target / TOP).exists()
+
+
+_LOCKS: dict[str, tuple[str, list[str] | None]] = {   # text -> accepted entries (None: refused)
+    "pretty": (json.dumps({"images": [DIGEST_A, DIGEST_B], "services": TEST_IMAGES},
+                          indent=2), [DIGEST_A, DIGEST_B]),
+    "single-line": (json.dumps({"version": "1", "images": [DIGEST_A, DIGEST_B]}),
+                    [DIGEST_A, DIGEST_B]),
+    "crlf": (json.dumps({"images": [DIGEST_A]}, indent=2).replace("\n", "\r\n"),
+             [DIGEST_A]),
+    "only-in-services": (json.dumps({"images": [DIGEST_A], "services": {"pg": DIGEST_B}}),
+                         [DIGEST_A]),
+    "no-images-key": (json.dumps({"services": TEST_IMAGES}), None),
+    "empty-images": (json.dumps({"images": [], "services": TEST_IMAGES}), None),
+    "images-not-array": (json.dumps({"images": DIGEST_A}), None),
+    "two-images-keys": (json.dumps({"x": {"images": [DIGEST_B]}, "images": [DIGEST_A]}), None),
+    "non-string-entry": (json.dumps({"images": [DIGEST_A, 5]}), None),
+    "nested-array": (json.dumps({"images": [[DIGEST_A]]}), None),
+}
+
+
+@pytest.mark.skipif(not SH, reason="no POSIX sh")
+@pytest.mark.parametrize("case", sorted(_LOCKS))
+def test_sh_lock_images_reads_only_the_images_array(case: str, tmp_path: Path) -> None:
+    """(a) lock_images (jq when installed, else the bounded parser) yields exactly the
+    `images` entries, or fails / yields a non-digest entry the caller then refuses."""
+    assert SH
+    text, accepted = _LOCKS[case]
+    (tmp_path / "lock.json").write_bytes(text.encode())
+    script = SH_TEXT[SH_TEXT.index("\nlf() ") + 1:].split("\n", 1)[0] + "\n"   # one line
+    script += _sh_function("lock_images") + 'lock_images "$1"\n'
+    (tmp_path / "t.sh").write_text(script, encoding="utf-8", newline="\n")
+    result = subprocess.run([SH, _msys(tmp_path / "t.sh"),  # nosec B603 - fixed argv
+                             _msys(tmp_path / "lock.json")],
+                            check=False, capture_output=True, text=True, timeout=60)
+    lines = result.stdout.splitlines()
+    ok = result.returncode == 0 and bool(lines) and all(DIGEST_REF.match(x) for x in lines)
+    assert (lines if ok else None) == accepted, (result.returncode, lines, result.stderr)
+
+
+def test_sh_lock_checks_are_scoped_to_the_images_array() -> None:
+    """(a) Static: no whole-file digest scan of the lock remains."""
+    shell, _ = _shell_part(SH_TEXT)
+    assert 'grep -oE "\\"[^\\"]*@sha256' not in shell
+    assert shell.count('lock_images "$') == 2      # staged check (OpenSSL) and step 5
+    body = _sh_function("lock_images")
+    assert "'if length == 1 and (.[0] | type) == \"object\" and (.[0].images | type) == \"array\"" \
+        in body and "jq -e -r -s" in body
+    assert 'gsub(/"images"[ \\t\\n]*:/, "&") != 1' in body
+
+
+_RACE_SHIM = """#!/bin/sh
+# Another process creates $PV_TEST_RACE the instant before this tool touches it.
+for a in "$@"; do last=$a; done
+if [ "${{last:-}}" = "$PV_TEST_RACE" ]; then
+    '{mkdir}' -p "$PV_TEST_RACE" && : > "$PV_TEST_RACE/theirs"
+fi
+exec '{real}' "$@"
+"""
+
+
+@pytest.mark.skipif(not (SH and shutil.which("openssl") and shutil.which("mkdir")
+                         and shutil.which("mv")), reason="no sh/openssl/mkdir/mv")
+def test_openssl_installer_never_nests_into_or_deletes_a_concurrently_created_target(
+        tmp_path: Path) -> None:
+    """(b) Finding 2: $TARGET/$TOP is created by another process at the last moment -
+    right before the installer's mkdir claim or its mv (the old check-then-move window).
+    The atomic claim fails: nothing is moved into it, the other process's tree is left
+    intact, and staging/work is still removed."""
+    race_bin = tmp_path / "race-bin"
+    race_bin.mkdir()
+    mkdir = shutil.which("mkdir")
+    assert mkdir
+    for tool in ("mkdir", "mv"):
+        real = shutil.which(tool)
+        assert real
+        (race_bin / tool).write_text(_RACE_SHIM.format(mkdir=_msys(Path(mkdir)),
+                                                       real=_msys(Path(real))),
+                                     encoding="utf-8", newline="\n")
+        (race_bin / tool).chmod(0o755)
+    release = Release(tmp_path)
+    target = release.root / "install"
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    result, log, _ = _run_installer(
+        "sh", "openssl", release, release.sealed_archive(),
+        extra_env={"TMPDIR": _msys(tmpdir), "PV_TEST_RACE": _msys(target / TOP),
+                   "PATH": str(race_bin) + os.pathsep + os.environ["PATH"]})
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert (target / TOP / "theirs").is_file(), "a directory this run did not create was deleted"
+    assert sorted(p.name for p in (target / TOP).iterdir()) == ["theirs"], "bundle was nested"
+    assert "install directory changed during verification" in output, output
+    assert not log.exists()
+    assert list(tmpdir.iterdir()) == [], "staging/work directory was left behind"
+
+
+def test_sh_installer_claims_the_target_atomically_before_owning_it() -> None:
+    """(b) Static: mkdir claim -> TARGET_CREATED=1 -> mv -T; no check-then-move."""
+    shell, python = _shell_part(SH_TEXT)
+    openssl = shell.split('exec 3< "$ARCHIVE"', 1)[1]
+    assert '[ ! -e "$TARGET/$TOP" ]' not in openssl
+    claim = openssl.index('mkdir "$DEST" 2>/dev/null || die')
+    owned = openssl.index("TARGET_CREATED=1 EXTRACTED=$DEST")
+    move = openssl.index('mv -T "$STAGED" "$DEST" || die')
+    assert claim < owned < move
+    assert 'mv "$STAGED"' not in openssl
+    # Python verifier: ownership only via the marker its own atomic os.mkdir writes
+    assert '[ -f "$WORK/created" ] && TARGET_CREATED=1' in shell
+    extract = python.split("def extract(", 1)[1]
+    assert extract.index("os.mkdir(dest") < extract.index('os.path.join(work, "created")')
+    assert shell.count("TARGET_CREATED=1") == 3
+
+
+@pytest.mark.skipif(not SH, reason="no POSIX sh")
+@pytest.mark.parametrize("owned", [True, False], ids=["owned", "not-owned"])
+def test_sh_cleanup_removes_work_even_when_removing_the_tree_fails(owned: bool,
+                                                                   tmp_path: Path) -> None:
+    """(b) Under `set -e`, a failing `rm -rf "$EXTRACTED"` must not abort cleanup before
+    $WORK is deleted; a tree this run does not own is never touched."""
+    assert SH
+    extracted, work = tmp_path / "install" / TOP, tmp_path / "work"
+    (extracted / "f").parent.mkdir(parents=True)
+    (extracted / "f").write_text("x")
+    (work / "stage").mkdir(parents=True)
+    script = (
+        "set -eu\n"
+        + SH_TEXT[SH_TEXT.index("EXTRACTED= TARGET_CREATED="):].split("\n", 1)[0] + "\n"
+        + _sh_function("cleanup")
+        # rm of the tree fails (e.g. EBUSY/EPERM); every other rm works
+        + 'rm() { case "$*" in *"$EXTRACTED"*) echo "rm failed" >&2; return 1 ;; esac; command rm "$@"; }\n'
+        + f"EXTRACTED='{_msys(extracted)}' WORK='{_msys(work)}'\n"
+        + ("TARGET_CREATED=1\n" if owned else "")
+        + "trap cleanup EXIT\nexit 3\n")
+    (tmp_path / "t.sh").write_text(script, encoding="utf-8", newline="\n")
+    result = subprocess.run([SH, _msys(tmp_path / "t.sh")],  # nosec B603 - fixed argv
+                            check=False, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 3, result.stderr
+    assert not work.exists(), "cleanup aborted before removing $WORK"
+    assert (extracted / "f").exists()          # rm failed (owned) / never attempted
+    assert ("rm failed" in result.stderr) == owned
+    assert "FAILED (nothing installed)" in result.stderr
+
+
+def test_sh_cleanup_never_lets_a_failed_rm_abort_it() -> None:
+    cleanup = _sh_function("cleanup")
+    removals = [line.strip() for line in cleanup.splitlines() if "rm -rf" in line]
+    assert removals and all(line.endswith(("|| true", "|| true; fi"))
+                            for line in removals), removals
+    assert '[ "$TARGET_CREATED" = 1 ]' in cleanup
+
+
+MULTI_DOC_SBOMS = {
+    "two-documents": CYCLONEDX + b"\n" + CYCLONEDX,
+    "trailing-garbage": CYCLONEDX + b"\n{",
+    "trailing-bracket": CYCLONEDX + b" ]",
+}
+
+
+@pytest.mark.parametrize("case", sorted(MULTI_DOC_SBOMS))
+@pytest.mark.parametrize(("kind", "verifier", "json_tool"), SBOM_GATES)
+def test_installer_rejects_concatenated_or_trailing_json_in_a_signed_sbom(
+        kind: str, verifier: str, json_tool: str, case: str, tmp_path: Path) -> None:
+    """(c) Finding 3: a valid first document followed by more JSON (or garbage) fails."""
+    release = Release(tmp_path)
+    archive = _signed_with_sbom_bytes(release, MULTI_DOC_SBOMS[case])
+    result, log, target = _run_installer(kind, verifier, release, archive,
+                                         extra_env={"PV_AIRGAP_JSON": json_tool})
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "signature OK" in output and "not CycloneDX JSON" in output, output
+    assert not log.exists()
+    assert not (target / TOP).exists()
+
+
+def test_sh_jq_sbom_gate_slurps_and_checks_exit_status_and_output() -> None:
+    """(c) Static: slurp mode, single-document filter, exit status AND output."""
+    body = _sh_function("check_sboms")
+    assert '"length == 1 and (.[0] | ($JQ_CYCLONEDX))" > "$WORK/cdx.jq"' in body
+    assert ('jq_out=$(jq -e -s -f "$WORK/cdx.jq" "$1/$rel" 2>/dev/null) '
+            '&& [ "$jq_out" = true ]') in body
+    assert 'jq -e "$JQ_CYCLONEDX"' not in body
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="jq not installed")
+@pytest.mark.parametrize(("data", "ok"), [
+    (CYCLONEDX, True), *[(v, False) for v in MULTI_DOC_SBOMS.values()]])
+def test_jq_cyclonedx_filter_accepts_exactly_one_valid_document(data: bytes, ok: bool,
+                                                                tmp_path: Path) -> None:
+    jq = shutil.which("jq")
+    assert jq
+    flt = SH_TEXT.split("JQ_CYCLONEDX='", 1)[1].split("'\n", 1)[0]
+    (tmp_path / "cdx.jq").write_text(f"length == 1 and (.[0] | ({flt}))\n", encoding="utf-8")
+    (tmp_path / "sbom.json").write_bytes(data)
+    result = subprocess.run([jq, "-e", "-s", "-f", str(tmp_path / "cdx.jq"),  # nosec B603
+                             str(tmp_path / "sbom.json")],
+                            check=False, capture_output=True, text=True, timeout=60)
+    assert (result.returncode == 0 and result.stdout.strip() == "true") == ok
+
+
+def test_ps1_installer_streams_before_the_signature_and_gates_sboms_after_it() -> None:
+    """(d) Finding 4: no pre-signature SBOM buffering or size cap; every required SBOM
+    is hash-checked and parsed after the signature and extraction, before first use."""
+    code = "\n".join(line for line in PS1_TEXT.split("#>", 1)[1].splitlines()
+                     if not line.lstrip().startswith("#"))
+    for gone in ("$SbomBytes", "SbomMaxBytes", "$SbomMember"):
+        assert gone not in code, gone
+    # the only in-memory member buffer is the manifest/signature (needed to verify it)
+    first_pass = code.split("TarReader]::new($ArchiveStream, $true)")[1]
+    assert first_pass.count("[IO.MemoryStream]::new(); $data.CopyTo($buffer)") == 1
+    assert "$rel -in @($ManifestName, $SigName)" in first_pass.split("CopyTo($buffer)")[0]
+    signature = code.index("Confirm-Signature $VerifiedManifest $VerifiedSig")
+    extract = code.index("[IO.FileMode]::CreateNew")
+    gate = code.index("$problem = Get-CycloneDxProblem $sbomBytes")
+    rehash = code.index("if ($sbomHash -cne $Policy.Listed[$rel].Hash)")
+    first_use = code.index("docker load")
+    assert signature < extract < rehash < gate < first_use
+    assert "foreach ($rel in $Policy.Sboms)" in code[extract:gate]
+    final = code.split("} finally {")[-1]
+    assert "$script:CreatedInstallDir" in final and "-not $script:Completed" in final
+
+
+@pytest.mark.skipif(PWSH is None, reason="no pwsh")
+def test_ps1_installer_never_parses_an_sbom_before_the_signature_holds(tmp_path: Path) -> None:
+    """(d) An invalid SBOM in a bundle signed by an UNTRUSTED key is refused for its
+    signature - it is never parsed - and nothing (not even InstallDir) is left behind."""
+    release = Release(tmp_path)
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    archive = _signed_with_sbom_bytes(release, b"\xff not json", signer=Release(other_root))
+    result, log, target = _run_installer("ps1", "python", release, archive)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "INVALID" in output and "CycloneDX" not in output, output
+    assert not log.exists() and not target.exists()
+
+
+@pytest.mark.skipif(PWSH is None, reason="no pwsh")
+def test_ps1_installer_post_signature_sbom_failure_removes_the_created_install_dir(
+        tmp_path: Path) -> None:
+    """(d) A signed bundle with an invalid SBOM fails after extraction; the tree and
+    the install directory this run created are both removed (finally)."""
+    release = Release(tmp_path)
+    archive = _signed_with_sbom_bytes(release, CYCLONEDX + b"\n" + CYCLONEDX)
+    result, log, target = _run_installer("ps1", "python", release, archive)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "signature OK" in output and "not CycloneDX JSON" in output, output
+    assert not log.exists() and not target.exists()

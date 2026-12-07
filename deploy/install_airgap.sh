@@ -47,14 +47,18 @@
 # PV_AIRGAP_VERIFIER=python|openssl and the JSON tool with PV_AIRGAP_JSON=jq|python.
 set -eu
 
-EXTRACTED= WORK= DONE=no
+# EXTRACTED is removed on failure only when TARGET_CREATED=1, i.e. this run itself
+# created that directory (an atomic mkdir that succeeded): a tree some other process put
+# there is never deleted. Every rm is `|| true`, so under `set -e` a failed removal of
+# the tree can never skip the removal of $WORK.
+EXTRACTED= TARGET_CREATED= WORK= DONE=no
 cleanup() {
     status=$?
-    if [ "$DONE" != yes ] && [ -n "$EXTRACTED" ] && [ -d "$EXTRACTED" ]; then
-        rm -rf "$EXTRACTED"
-        printf 'install_airgap: removed incomplete install %s\n' "$EXTRACTED" >&2
+    if [ "$DONE" != yes ] && [ "$TARGET_CREATED" = 1 ] && [ -n "$EXTRACTED" ] && [ -d "$EXTRACTED" ]; then
+        rm -rf "$EXTRACTED" || true
+        printf 'install_airgap: removed incomplete install %s\n' "$EXTRACTED" >&2 || true
     fi
-    if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+    if [ -n "$WORK" ]; then rm -rf "$WORK" || true; fi
     [ "$status" -eq 0 ] || [ "$DONE" = yes ] || printf 'install_airgap: FAILED (nothing installed)\n' >&2
     exit "$status"
 }
@@ -291,7 +295,7 @@ def pre(fh, pub):
     return top, data, sig, m, listed
 
 
-def extract(fh, top, data, sig, listed, target):
+def extract(fh, top, data, sig, listed, target, work):
     """Pass 2 over the SAME open file object: write every member exclusively, hashing the
     bytes as they are written; anything that differs from the signed manifest aborts."""
     expected = dict(listed)
@@ -300,6 +304,8 @@ def extract(fh, top, data, sig, listed, target):
     dest = os.path.join(target, top)
     os.mkdir(dest, 0o755)           # fails if it already exists
     EXTRACTED.append(dest)
+    with open(os.path.join(work, "created"), "w") as out:   # this run owns dest
+        out.write(dest)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) \
         | getattr(os, "O_NOFOLLOW", 0)
     written = set()
@@ -386,7 +392,7 @@ def install(archive, pub, target, shafile, work):
         top, data, sig, m, listed = pre(fh, pub)
         with open(os.path.join(work, "top"), "w") as out:
             out.write(top)
-        bundle = extract(fh, top, data, sig, listed, target)
+        bundle = extract(fh, top, data, sig, listed, target, work)
     post(bundle, data, sig, m, listed)
 
 
@@ -433,12 +439,43 @@ JQ_CYCLONEDX='{"1.4": ["application","framework","library","container","operatin
 
 check_sboms() {   # $1 = bundle; files listed in $WORK/sboms (already hash-verified)
     if [ "$JSON_TOOL" = jq ]; then
+        # Slurp (-s): the file must be exactly ONE JSON document; trailing malformed JSON
+        # makes jq exit non-zero, and a second document makes `length == 1` false. Both
+        # jq's exit status AND its output must say true (a first valid document's "true"
+        # printed before a later parse error is not enough).
+        printf '%s\n' "length == 1 and (.[0] | ($JQ_CYCLONEDX))" > "$WORK/cdx.jq"
         while IFS= read -r rel; do
-            [ "$(jq -e "$JQ_CYCLONEDX" < "$1/$rel" 2>/dev/null)" = true ] \
+            jq_out=$(jq -e -s -f "$WORK/cdx.jq" "$1/$rel" 2>/dev/null) && [ "$jq_out" = true ] \
                 || die "SBOM is not CycloneDX JSON: $rel"
         done < "$WORK/sboms"
     else
         python3 -I "$WORK/verify.py" sbom "$1" "$WORK/sboms" || die "SBOM schema validation failed"
+    fi
+}
+
+# The "images" array of images.lock.json, one entry per line - and nothing else: digest
+# strings elsewhere in the file (e.g. "services") can never satisfy the lock checks.
+# jq when present; otherwise a bounded parser over the CR-stripped file that requires
+# exactly one "images" key and reads only from its "[" to the first "]" (a digest
+# reference never contains "]", ",", '"' or "\"), each element a plain JSON string.
+# Fails (non-zero) on any other shape; callers still match every entry to DIGEST_REF.
+lock_images() {   # $1 = images.lock.json
+    if command -v jq >/dev/null 2>&1; then
+        jq -e -r -s 'if length == 1 and (.[0] | type) == "object" and (.[0].images | type) == "array"
+                     then .[0].images[] else error("no images array") end' "$1" 2>/dev/null
+    else
+        lf "$1" | awk 'BEGIN { RS = "\001" }      # one record: the whole file
+            { if (gsub(/"images"[ \t\n]*:/, "&") != 1) exit 1
+              if (!match($0, /"images"[ \t\n]*:[ \t\n]*\[[^]]*\]/)) exit 1
+              body = substr($0, RSTART, RLENGTH)
+              sub(/^[^[]*\[/, "", body); sub(/\]$/, "", body)
+              if (body ~ /^[ \t\n]*$/) exit 1
+              k = split(body, item, ",")
+              for (i = 1; i <= k; i++) {
+                  v = item[i]; gsub(/^[ \t\n]+|[ \t\n]+$/, "", v)
+                  if (v !~ /^"[^"\\]+"$/) exit 1
+                  print substr(v, 2, length(v) - 2)
+              } }'
     fi
 }
 
@@ -451,9 +488,9 @@ if [ "$VERIFIER" = python ]; then
     sha_arg=-
     [ -f "$SHAFILE" ] && sha_arg=$SHAFILE
     python3 -I "$WORK/verify.py" install "$ARCHIVE" "$PUBKEY" "$TARGET" "$sha_arg" "$WORK" \
-        || { [ -s "$WORK/top" ] && EXTRACTED="$TARGET/$(cat "$WORK/top")"; die "verification failed"; }
+        || { [ -f "$WORK/created" ] && TARGET_CREATED=1 EXTRACTED="$TARGET/$(cat "$WORK/top")"; die "verification failed"; }
     TOP=$(cat "$WORK/top")
-    EXTRACTED="$TARGET/$TOP"
+    TARGET_CREATED=1 EXTRACTED="$TARGET/$TOP"   # created by the verifier's atomic os.mkdir
     BUNDLE=$(cd "$EXTRACTED" && pwd)
 else
     # ------- the archive is opened ONCE, on fd 3; from here on only /dev/fd/3 is read
@@ -558,20 +595,31 @@ else
     cmp -s "$WORK/sig" "$STAGED/release-manifest.json.sig" || die "extracted signature differs from the verified one"
     (cd "$STAGED" && sha256sum --quiet --strict -c "$WORK/listed") >/dev/null 2>&1 || die "hash mismatch (on disk)"
     check_sboms "$STAGED"
-    lf "$STAGED/images.lock.json" | grep -oE "\"[^\"]*@sha256:[0-9a-f]{64}\"" | tr -d '"' | sort -u > "$WORK/lock"
+    lock_images "$STAGED/images.lock.json" > "$WORK/lock.raw" \
+        || die "images.lock.json has no well-formed \"images\" array"
+    grep -Evx "$DIGEST_REF" "$WORK/lock.raw" | grep -q . && die "images.lock.json pins an image that is not digest-pinned"
+    sort -u "$WORK/lock.raw" > "$WORK/lock"
     sort -u "$WORK/images" | cmp -s - "$WORK/lock" || die "images.lock.json does not pin exactly the signed images"
     echo "bundle OK after extraction: $(wc -l < "$WORK/listed") files hash-verified, SBOMs CycloneDX-valid"
 
-    # 5. only the verified tree moves into the (empty) install directory
-    [ ! -e "$TARGET/$TOP" ] || die "install directory changed during verification: $TARGET/$TOP"
-    EXTRACTED="$TARGET/$TOP"   # from here on, cleanup removes a partial or failed move too
-    mv "$STAGED" "$EXTRACTED" || die "could not move the verified bundle into $TARGET"
+    # 5. only the verified tree moves into the (empty) install directory. mkdir is the
+    #    atomic claim: it fails if anything - including a concurrent creation after the
+    #    emptiness check - already holds $TARGET/$TOP, so nothing is ever nested inside
+    #    (or deleted from) a directory this run does not own. mv -T then renames the
+    #    staged tree ONTO the claimed (empty) directory, never into it.
+    DEST=$TARGET/$TOP
+    mkdir "$DEST" 2>/dev/null || die "install directory changed during verification: $DEST"
+    TARGET_CREATED=1 EXTRACTED=$DEST   # this run owns $DEST: cleanup removes a failed move
+    mv -T "$STAGED" "$DEST" || die "could not move the verified bundle into $TARGET"
     BUNDLE=$(cd "$EXTRACTED" && pwd)
 fi
 
 # ------------------------- 5. load images, confirm every pinned digest resolves
 # (any failure from here on still removes the extracted tree: see cleanup)
-lf "$BUNDLE/images.lock.json" | grep -oE "\"[^\"]*@sha256:[0-9a-f]{64}\"" | tr -d '"' | sort -u > "$WORK/signed-images"
+lock_images "$BUNDLE/images.lock.json" > "$WORK/signed-images.raw" \
+    || die "images.lock.json has no well-formed \"images\" array"
+grep -Evx "$DIGEST_REF" "$WORK/signed-images.raw" | grep -q . && die "images.lock.json pins an image that is not digest-pinned"
+sort -u "$WORK/signed-images.raw" > "$WORK/signed-images"
 [ -s "$WORK/signed-images" ] || die "images.lock.json pins no images"
 for image_tar in "$BUNDLE"/images/*.tar; do
     docker load -i "$image_tar" || die "docker load failed: $image_tar"

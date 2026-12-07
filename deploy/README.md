@@ -73,17 +73,19 @@ audits have the written decision:
    also require `docker compose config --images` to equal the signed image set exactly,
    and refuse ambient `*_IMAGE` / `*_IMAGE_REPO` / `*_IMAGE_DIGEST` shell variables that
    differ from the signed `release.env` (Compose prefers them over `.env`).
-6. **Verify-before-extract installers** with an embedded verifier, delivered out-of-band.
-   The archive is opened once (Python file object / shell fd 3 / .NET `FileStream` with
-   `FileShare.None`) and verified, then extracted from that same handle with every file
-   hash-checked again; the path is never reopened. On any failure, including `docker
-   load` or Compose errors after verification, the extracted tree is deleted (`EXIT` trap
-   / `try`-`finally`).
+6. **Verify-before-extract installers**, delivered out-of-band, one verifier per platform
+   (`install_airgap.sh`: a shim around an embedded Python-stdlib verifier, signature via
+   `cryptography` or one `openssl pkeyutl` call; `install_airgap.ps1`: .NET). The archive is
+   opened once (Python file object / .NET `FileStream` with `FileShare.None`) and verified,
+   then extracted from that same handle into `INSTALL_DIR/.pv-stage-<random>` (private,
+   same filesystem), re-verified there and promoted atomically (`renameat2`
+   `RENAME_NOREPLACE` / `Directory.Move`) - never over an existing tree. One cleanup owner
+   (`finally`): staging is deleted before promotion, only the promoted tree after it.
 7. **Mandatory CycloneDX SBOMs** - no export path skips them; nothing is signed without
    them. Exporter and installers enforce the same schema: `bomFormat` CycloneDX,
    `specVersion` 1.4-1.7, integer `version` >= 1, `metadata` object, `components` array of
-   objects with a non-empty `name` and a valid CycloneDX `type` (OpenSSL path: `jq`, else
-   `python3`, else it refuses).
+   objects with a non-empty `name` and a valid CycloneDX `type`; one strict JSON document
+   (no duplicate keys or trailing data), checked in staging before promotion.
 8. **Opt-in schema rollback** - `pre-rollback` Alembic downgrade Job, off by default
    (`migrations.rollbackHook.enabled: false`); see "Rollback and schema recovery".
 

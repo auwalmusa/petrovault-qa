@@ -66,7 +66,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 MANIFEST = "release-manifest.json"
 SIGNATURE = MANIFEST + ".sig"
-# Bundle files the POSIX installer parses line-wise with sed/grep: sealed only as LF.
+# Bundle text files sealed only as LF (the installers also tolerate CRLF copies).
 LF_ONLY = ("images.lock.json", "release.env", ".env.example")
 PRODUCT = "petrovault-qa"
 WHEELHOUSE_SBOM = "sbom/sbom_wheelhouse.json"
@@ -149,7 +149,8 @@ def validate_manifest(manifest: object) -> list[str]:
     return problems
 
 
-# Structural CycloneDX JSON gate, mirrored verbatim by both installers (Python, .NET, jq).
+# Structural CycloneDX JSON gate, mirrored verbatim by both installers (embedded Python in
+# install_airgap.sh, System.Text.Json in install_airgap.ps1).
 # Component types are allowed per specVersion: a type a version does not define (e.g.
 # 1.6's "cryptographic-asset" in a 1.4 BOM) is rejected.
 _CDX_TYPES_14 = ("application", "framework", "library", "container", "operating-system",
@@ -188,10 +189,20 @@ def cyclonedx_doc_problem(doc: object) -> str | None:
     return None
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
 def cyclonedx_problem(path: Path) -> str | None:
-    """None if ``path`` is a CycloneDX JSON document, else the reason it is not."""
+    """None if ``path`` is ONE strict CycloneDX JSON document (as the installers require:
+    no duplicate keys, no trailing data), else the reason it is not."""
     try:
-        doc = json.loads(path.read_bytes())
+        doc = json.loads(path.read_bytes(), object_pairs_hook=_no_duplicate_keys)
     except (OSError, ValueError):
         return f"SBOM is not readable JSON: {path.name}"
     problem = cyclonedx_doc_problem(doc)
@@ -202,7 +213,7 @@ def render_manifest(version: str, images: list[str], sbom_tool: str,
                     entries: list[dict[str, object]]) -> bytes:
     """Canonical, line-oriented manifest (one file entry per line, ASCII).
 
-    The installers' OpenSSL fallback parses exactly this layout, so it is fixed here.
+    The installers parse it as JSON; the fixed layout keeps signed bytes reproducible.
     """
     sbom = {"format": "CycloneDX", "tool": sbom_tool, "required": required_sboms(images)}
     lines = ["{",

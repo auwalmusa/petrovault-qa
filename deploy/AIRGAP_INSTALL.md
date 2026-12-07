@@ -39,9 +39,18 @@ petrovault-airgap-<v>/
 * Docker Engine 24+ with the Compose v2 plugin, **containerd image store enabled**
   (Docker Desktop default; on Linux set `"features": {"containerd-snapshotter": true}` in
   `/etc/docker/daemon.json`) so that `image@sha256:` references resolve after `docker load`.
-* Verification: Python 3 with `cryptography` **or** OpenSSL ≥ 3.0 (Linux: plus GNU tar and
-  `sha256sum`). Windows: PowerShell 7.4+ (members and hashes are checked with .NET).
-* ~15 GB free disk for the extracted bundle plus loaded images.
+* Verification, Linux: **`python3`** (standard library only) is required; the Ed25519
+  signature is checked with the `cryptography` package when it is installed, otherwise with
+  `openssl pkeyutl` from **OpenSSL >= 3.0**. One of the two must be present.
+  `PV_AIRGAP_VERIFIER=cryptography|openssl` forces one (default `auto`).
+* Linux install directory: a **local POSIX filesystem** (ext4, xfs, ...). The bundle is
+  promoted with `renameat2(RENAME_NOREPLACE)`; a filesystem without it - for example a
+  Windows drive under `/mnt/c` in WSL (9p/drvfs) - is refused before anything is installed.
+  Install onto a Windows drive with `install_airgap.ps1` on Windows instead.
+* Windows: PowerShell 7.4+ (members, hashes and JSON are checked with .NET; the signature
+  with Python `cryptography` or OpenSSL 3).
+* ~15 GB free disk **on the install directory's filesystem** for the staged bundle plus
+  loaded images.
 
 ## Install (Compose)
 
@@ -59,42 +68,56 @@ pwsh .\petrovault-airgap-<v>.install_airgap.ps1 -Archive .\petrovault-airgap-<v>
      -ReleasePublicKey .\petrovault-airgap-<v>.release-signing.pub.pem -InstallDir C:\petrovault
 ```
 
-The installer opens the archive **once** (one Python file object, shell file descriptor 3
-for the OpenSSL verifier, or one .NET `FileStream` with `FileShare.None` on Windows) and
-never reopens it by name: the checksum, the verification and the extraction all read that
-same handle. Then, in this order, stopping at the first failure:
+`install_airgap.sh` is a thin shell wrapper around one verifier written in Python's standard
+library (embedded in the script, never taken from the archive); `install_airgap.ps1` is
+the same design in .NET. Both run the same phases, stopping at the first failure:
 
-1. checks the archive SHA-256 (when `.tar.sha256` is present);
-2. **before extracting anything**, reading the archive as data: verifies
-   `release-manifest.json.sig` with the trusted public key; checks the release policy
-   (digest-pinned images, safe paths, the CycloneDX SBOM of every image and of the
-   wheelhouse listed); checks the member list (one top directory, regular files and
-   directories only, exactly the signed files); and verifies every member's SHA-256;
-3. extracts from the same open handle into an **empty** directory, checking each file's
-   SHA-256 against the signed manifest;
-4. re-verifies every file on disk (hashes, no unlisted/missing files, no links, SBOMs
-   pass the strict CycloneDX schema check — `bomFormat`, `specVersion` 1.4–1.7, integer
-   `version` ≥ 1, `metadata` object, `components` array of objects with a `name` and a
-   valid CycloneDX `type` — and `images.lock.json` pins exactly the signed images);
+0. **open the archive once** (one Python file object; one .NET `FileStream` with
+   `FileShare.None`) and never reopen it by name: the checksum, the verification and the
+   extraction all read that same handle;
+1. **verify before extracting anything**, reading the archive as data: the archive SHA-256
+   (when `.tar.sha256` is present); one top directory, regular files and directories only,
+   safe paths, no links; `release-manifest.json.sig` against the trusted public key (only
+   the manifest, at most 16 MiB, and its 64-byte signature are held in memory - every other
+   member is hashed as it streams past); the release policy (digest-pinned images, the
+   CycloneDX SBOM of every image and of the wheelhouse listed); exactly the signed files,
+   with the signed sizes and SHA-256;
+2. **stage privately on the target filesystem**: the install directory must be absent
+   (it is created) or empty; the bundle is extracted from the same open handle into
+   `<install-dir>/.pv-stage-<random>` (mode `0700`; on Windows readable only by you, SYSTEM
+   and Administrators), each file SHA-256-checked as it is written. Nothing is written to
+   `<install-dir>/petrovault-airgap-<v>` in this phase;
+3. **re-verify inside staging**: exactly the signed files and directories, no links, every
+   file re-hashed, every SBOM passes the strict CycloneDX check (one JSON document, no
+   duplicate keys; `bomFormat`, `specVersion` 1.4-1.7, integer `version` >= 1, `metadata`
+   object, `components` array of objects with a `name` and a `type` valid for that
+   `specVersion`), and `images.lock.json` pins exactly the signed images, with
+   `services.api` one of them;
+4. **promote atomically**: `<install-dir>/.pv-stage-<random>/petrovault-airgap-<v>` is
+   renamed to `<install-dir>/petrovault-airgap-<v>` in one step (Linux `renameat2` with
+   `RENAME_NOREPLACE`, Windows `Directory.Move` on the same volume). If that path appeared
+   in the meantime the install stops and leaves it untouched; it is never replaced or
+   nested into. The empty staging directory is removed;
 5. `docker load`s every image and confirms every digest in `images.lock.json` resolves;
-6. writes `.env` from `.env.example` + `release.env`, and if `secrets/` is absent generates
+   writes `.env` from `.env.example` + `release.env`, and if `secrets/` is absent generates
    the local CA, TLS certificates, credentials, Redis ACL, Ed25519 keys and trusted JWKS by
-   running `scripts/init_secrets.py` **inside the API image** (`--network none`);
-7. refuses any `*_IMAGE`, `*_IMAGE_REPO` or `*_IMAGE_DIGEST` variable in your shell whose
+   running `scripts/init_secrets.py` **inside the verified API image** (`--network none`);
+   refuses any `*_IMAGE`, `*_IMAGE_REPO` or `*_IMAGE_DIGEST` variable in your shell whose
    value differs from the signed `release.env` (Compose would prefer it over `.env`), and
-   clears the others; then requires `docker compose config --images` to equal the signed
-   image set exactly;
-8. starts `docker compose -f docker-compose.prod.yml --env-file .env up -d --no-build --pull never`.
+   clears the others; requires `docker compose config --images` to equal the signed image
+   set exactly; then starts
+   `docker compose -f docker-compose.prod.yml --env-file .env up -d --no-build --pull never`.
 
-On **any** failure — before or after verification, including a failed `docker load` or
-Compose check — the extracted directory is deleted, so a failed install never leaves a
-half-prepared tree behind. If step 7 names a variable, `unset` it (PowerShell:
+**Cleanup.** One cleanup step owns every failure path (including Ctrl-C / SIGTERM; the
+Linux installer then exits 130 / 143): before promotion it deletes only the staging
+directory; after promotion (for example a failed `docker load` or Compose check) it deletes
+only `<install-dir>/petrovault-airgap-<v>`; an install directory the run created is removed
+again if it is empty. A failed install therefore never leaves a half-prepared tree, and
+never touches anything it did not create. Exit status: 0 on success, 1 on any failure.
+If phase 5 names an environment variable, `unset` it (PowerShell:
 `Remove-Item Env:<NAME>`) and run the installer again.
 
-The OpenSSL verifier validates SBOM JSON with `jq` (preferred) or `python3`; with neither
-installed it refuses to continue.
-
-Pass `--no-start` / `-NoStart` to stop after step 7 (for example to bring your own PKI:
+Pass `--no-start` / `-NoStart` to stop before starting Compose (for example to bring your own PKI:
 replace `pki/`, `jwks/trusted_jwks.json` and `secrets/` before starting).
 
 ### Verify
@@ -111,7 +134,8 @@ one-shot jobs have completed successfully.
 
 ## Install (Kubernetes / Helm)
 
-1. Verify the bundle exactly as above (`install_airgap.sh ... --no-start` does steps 1–7).
+1. Verify the bundle exactly as above (`install_airgap.sh ... --no-start` does phases 0-5
+   without starting Compose).
 2. Push the loaded images to the internal registry under the same repository names
    (for example `registry.local/petrovault/api`), preserving digests
    (`docker push` of the containerd-store image, or `skopeo copy --all`).

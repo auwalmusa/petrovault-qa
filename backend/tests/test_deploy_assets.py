@@ -356,9 +356,13 @@ def test_airgap_tar_consume_removes_read_only_staging(tmp_path: Path) -> None:
 #
 # A throw-away, correctly signed bundle whose archive-supplied scripts are booby-trapped:
 # running any of them (airgap_bundle.py, init_secrets.py, the bundled installers) drops a
-# marker file. The installers must verify the signature and every hash with the trusted
-# key *before* extracting anything, must never run those scripts to do so, and must fail
-# closed - nothing loaded, nothing left on disk - for every kind of tampering.
+# marker file. Both installers run the same six phases (SPEC 6.5 A-T20 #6): verify the
+# signature and every hash with the trusted key before extracting anything, extract only
+# into INSTALL_DIR/.pv-stage-<random>, verify the staged tree, promote it atomically, and
+# only then touch Docker. Every failure leaves nothing behind except what existed before.
+#
+# install_airgap.sh needs a Linux kernel (renameat2): it runs natively on Linux, and on a
+# Windows host inside WSL (Ubuntu-22.04) with its work directory on the distro's ext4.
 
 HELPER = DEPLOY / "scripts" / "airgap_bundle.py"
 BUNDLE_VERSION = "9.9.9-test"
@@ -374,8 +378,11 @@ CYCLONEDX_DOC: dict[str, Any] = {
                    {"type": "operating-system", "name": "alpine"}],
 }
 CYCLONEDX = json.dumps(CYCLONEDX_DOC).encode()
-SH = shutil.which("sh")
 PWSH = shutil.which("pwsh")
+OPENSSL = shutil.which("openssl")
+WSL_DISTRO = "Ubuntu-22.04"
+SH_TEXT = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8")
+PS1_TEXT = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
 
 
 def _helper(*args: str | Path) -> subprocess.CompletedProcess[str]:
@@ -449,18 +456,60 @@ class Release:
         return self.archive(stage)
 
 
-def _msys(path: Path) -> str:
-    """Git-for-Windows sh needs /c/... paths (a drive colon reads as a remote host)."""
+def _lx(path: Path) -> str:
+    """The path as the Linux side sees it (WSL mounts drive C: at /mnt/c)."""
     if os.name != "nt":
         return str(path)
     posix = path.resolve().as_posix()
-    return f"/{posix[0].lower()}{posix[2:]}"
+    return f"/mnt/{posix[0].lower()}{posix[2:]}"
 
+
+_PROBE = """import shutil, sys
+assert sys.platform.startswith("linux")
+try:
+    import cryptography.hazmat.primitives.asymmetric.ed25519  # noqa: F401
+    print("cryptography")
+except ImportError:
+    pass
+if shutil.which("openssl") and shutil.which("sh"):
+    print("openssl")
+print("ok")
+"""
+
+
+def _posix_probe() -> tuple[list[str] | None, set[str]]:
+    """argv prefix that runs a Linux program (natively, or in WSL without a shell) and
+    which signature tools that Linux python3 has."""
+    if sys.platform.startswith("linux"):
+        prefix = [] if shutil.which("python3") and shutil.which("sh") else None
+    elif os.name == "nt" and shutil.which("wsl"):
+        prefix = [str(shutil.which("wsl")), "-d", WSL_DISTRO, "--exec"]
+    else:
+        prefix = None
+    if prefix is None:
+        return None, set()
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "probe.py"
+        probe.write_text(_PROBE, encoding="utf-8", newline="\n")
+        try:
+            result = subprocess.run([*prefix, "python3", "-I", _lx(probe)],  # nosec B603
+                                    check=False, capture_output=True, text=True, timeout=180)
+        except (OSError, subprocess.TimeoutExpired):
+            return None, set()
+    tools = set(result.stdout.split())
+    return (prefix, tools) if result.returncode == 0 and "ok" in tools else (None, set())
+
+
+POSIX, POSIX_TOOLS = _posix_probe()
+needs_linux = pytest.mark.skipif(POSIX is None,
+                                 reason=f"no Linux python3 (native or WSL {WSL_DISTRO})")
+needs_pwsh = pytest.mark.skipif(PWSH is None, reason="no pwsh")
 
 API_REPO, API_DIGEST = TEST_IMAGES["api"].split("@sha256:")
 PG_REPO, PG_DIGEST = TEST_IMAGES["postgres"].split("@sha256:")
 _SH_STUB = """#!/bin/sh
-printf '%s\\n' "$*" >> '{log}'
+printf '%s\\n' "$*" >> "${{PV_TEST_LOG:-{log}}}"
 case "$*" in
   "load "*) [ "${{FAKE_DOCKER_FAIL:-}}" = load ] && exit 1 ;;
   *"config --images"*)
@@ -492,10 +541,12 @@ if defined PV_POSTGRES_IMAGE_DIGEST set "D=%PV_POSTGRES_IMAGE_DIGEST%"
 echo %R%@sha256:%D%
 exit /b 0
 """
+_STUB_NAMES = {"api_repo": API_REPO, "api_digest": API_DIGEST, "pg_repo": PG_REPO,
+               "pg_digest": PG_DIGEST}
 
 
-def _fake_bin(root: Path, *, python3: bool = True) -> tuple[Path, Path]:
-    """docker stub (logs every call) and, optionally, a python3 shim on PATH.
+def _fake_bin(root: Path) -> tuple[Path, Path]:
+    """docker stub (logs every call) on PATH, for pwsh scripts.
 
     `compose config --images` behaves like Compose: shell variables win over the env
     file, so an ambient PV_API_IMAGE_DIGEST/_REPO that reached it would appear in the
@@ -504,60 +555,119 @@ def _fake_bin(root: Path, *, python3: bool = True) -> tuple[Path, Path]:
     """
     bin_dir, log = root / "bin", root / "docker.log"
     bin_dir.mkdir()
-    names = {"api_repo": API_REPO, "api_digest": API_DIGEST, "pg_repo": PG_REPO,
-             "pg_digest": PG_DIGEST}
-    (bin_dir / "docker").write_text(_SH_STUB.format(log=_msys(log), **names),
+    (bin_dir / "docker").write_text(_SH_STUB.format(log=log.as_posix(), **_STUB_NAMES),
                                     encoding="utf-8", newline="\n")
-    (bin_dir / "docker.cmd").write_text(_CMD_STUB.format(log=log, **names),
+    (bin_dir / "docker.cmd").write_text(_CMD_STUB.format(log=log, **_STUB_NAMES),
                                         encoding="utf-8", newline="\r\n")
     (bin_dir / "docker").chmod(0o755)
-    if python3:
-        (bin_dir / "python3").write_text(
-            f"#!/bin/sh\nexec '{_msys(Path(sys.executable))}' \"$@\"\n",
-            encoding="utf-8", newline="\n")
-        (bin_dir / "python3").chmod(0o755)
     return bin_dir, log
 
 
+# Runs install_airgap.sh on Linux with its INSTALL_DIR on a private directory of the Linux
+# filesystem ($R: ext4 under WSL), a logging docker stub and a logging openssl wrapper
+# first on PATH; copies the logs and the resulting install tree back to the test's $W.
+_POSIX_DRIVER = """set -u
+W=$1 INSTALLER=$2 ARCHIVE=$3 PUB=$4
+R=$(mktemp -d /tmp/pv-airgap-test.XXXXXX) || exit 99
+trap 'rm -rf "$R"' EXIT
+mkdir "$R/bin"
+cp "$W/docker-stub" "$R/bin/docker" && chmod 755 "$R/bin/docker"
+real_openssl=$(command -v openssl || true)
+if [ -n "$real_openssl" ]; then
+    printf '#!/bin/sh\\nprintf "%%s\\\\n" "$*" >> "%s"\\nexec "%s" "$@"\\n' \\
+        "$R/openssl.log" "$real_openssl" > "$R/bin/openssl"
+    chmod 755 "$R/bin/openssl"
+fi
+if [ -f "$W/pre.sh" ]; then . "$W/pre.sh"; fi
+. "$W/env.sh"
+export PATH="$R/bin:$PATH" PV_TEST_LOG="$R/docker.log"
+sh "$INSTALLER" "$ARCHIVE" "$PUB" "$R/install" --no-start > "$W/out" 2> "$W/err"
+rc=$?
+if [ -f "$R/docker.log" ]; then cp "$R/docker.log" "$W/docker.log"; fi
+if [ -f "$R/openssl.log" ]; then cp "$R/openssl.log" "$W/openssl.log"; fi
+if [ -e "$R/install" ]; then cp -a "$R/install" "$W/install"; fi
+exit $rc
+"""
+_PRE_TARGET = {
+    "empty": 'mkdir "$R/install"\n',
+    "nonempty": 'mkdir "$R/install" && printf keep > "$R/install/keep"\n',
+}
 IMAGE_ENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*_IMAGE(_REPO|_DIGEST)?$")
 
 
 def _run_installer(kind: str, verifier: str, release: Release, archive: Path,
                    pub: Path | None = None, extra_env: dict[str, str] | None = None,
-                   python3: bool = True) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
-    bin_dir, log = _fake_bin(release.root, python3=python3)
-    target = release.root / "install"
+                   pre_target: str | None = None,
+                   ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    """Run one installer with --no-start / -NoStart; returns (result, docker log, target)."""
+    import shlex
+    root = release.root
+    log, target = root / "docker.log", root / "install"
+    if kind == "sh":
+        assert POSIX is not None
+        (root / "docker-stub").write_text(_SH_STUB.format(log="/dev/null", **_STUB_NAMES),
+                                          encoding="utf-8", newline="\n")
+        exports = {"PV_AIRGAP_VERIFIER": verifier, **(extra_env or {})}
+        (root / "env.sh").write_text(
+            "".join(f"export {k}={shlex.quote(v)}\n" for k, v in exports.items()),
+            encoding="utf-8", newline="\n")
+        if pre_target:
+            (root / "pre.sh").write_text(_PRE_TARGET[pre_target], encoding="utf-8",
+                                         newline="\n")
+        (root / "posix-run.sh").write_text(_POSIX_DRIVER, encoding="utf-8", newline="\n")
+        argv = [*POSIX, "sh", _lx(root / "posix-run.sh"), _lx(root),
+                _lx(DEPLOY / "install_airgap.sh"), _lx(archive), _lx(pub or release.pub_pem)]
+        done = subprocess.run(argv, check=False, capture_output=True, text=True,  # nosec B603
+                              timeout=600)
+        out = (root / "out").read_text(encoding="utf-8") if (root / "out").exists() else ""
+        err = (root / "err").read_text(encoding="utf-8") if (root / "err").exists() else ""
+        return subprocess.CompletedProcess(argv, done.returncode, out, err + done.stderr), \
+            log, target
+    assert PWSH
+    bin_dir, log = _fake_bin(root)
+    if pre_target:
+        target.mkdir()
+        if pre_target == "nonempty":
+            (target / "keep").write_text("keep")
     # a developer shell may carry image variables; only the test decides which reach it
     env = {k: v for k, v in os.environ.items()
            if not IMAGE_ENV.match(k) and not k.startswith(("FAKE_", "PV_AIRGAP_"))}
     env.update(extra_env or {})
-    if kind == "sh":
-        assert SH
-        env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]  # MSYS converts it
-        env["PV_AIRGAP_VERIFIER"] = verifier
-        argv = [SH, _msys(DEPLOY / "install_airgap.sh"), _msys(archive),
-                _msys(pub or release.pub_pem), _msys(target), "--no-start"]
-    else:
-        assert PWSH
-        env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
-        argv = [PWSH, "-NoProfile", "-NonInteractive", "-File",
-                str(DEPLOY / "install_airgap.ps1"), "-Archive", str(archive),
-                "-ReleasePublicKey", str(pub or release.pub_pem), "-InstallDir", str(target),
-                "-Verifier", verifier, "-Python", sys.executable, "-NoStart"]
+    env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+    argv = [PWSH, "-NoProfile", "-NonInteractive", "-File",
+            str(DEPLOY / "install_airgap.ps1"), "-Archive", str(archive),
+            "-ReleasePublicKey", str(pub or release.pub_pem), "-InstallDir", str(target),
+            "-Verifier", verifier, "-Python", sys.executable, "-NoStart"]
     result = subprocess.run(argv, check=False, capture_output=True, text=True,  # nosec B603
-                            env=env,
-                            timeout=300)
+                            env=env, timeout=300)
     return result, log, target
 
 
+# Every installer x every signature mode; none is optional on a host with WSL + pwsh.
 INSTALLERS = [
-    pytest.param("sh", "python", marks=pytest.mark.skipif(not SH, reason="no POSIX sh")),
-    pytest.param("sh", "openssl", marks=pytest.mark.skipif(
-        not (SH and shutil.which("openssl")), reason="no sh/openssl")),
-    pytest.param("ps1", "python", marks=pytest.mark.skipif(not PWSH, reason="no pwsh")),
-    pytest.param("ps1", "openssl", marks=pytest.mark.skipif(
-        not (PWSH and shutil.which("openssl")), reason="no pwsh/openssl")),
+    pytest.param("sh", "cryptography", id="sh-cryptography", marks=pytest.mark.skipif(
+        "cryptography" not in POSIX_TOOLS, reason="no Linux python3 with cryptography")),
+    pytest.param("sh", "openssl", id="sh-openssl", marks=pytest.mark.skipif(
+        "openssl" not in POSIX_TOOLS, reason="no Linux openssl")),
+    pytest.param("ps1", "python", id="ps1-python", marks=needs_pwsh),
+    pytest.param("ps1", "openssl", id="ps1-openssl", marks=pytest.mark.skipif(
+        not (PWSH and OPENSSL), reason="no pwsh/openssl")),
 ]
+SIGNATURE_BANNER = {("sh", "cryptography"): "signature OK (cryptography)",
+                    ("sh", "openssl"): "signature OK (openssl pkeyutl)",
+                    ("ps1", "python"): "signature OK (python)",
+                    ("ps1", "openssl"): "signature OK (openssl)"}
+
+
+def _assert_untouched(kind: str, target: Path, pre_target: str | None = None) -> None:
+    """Nothing of this run survives: no tree, no staging, no install dir it created."""
+    if pre_target is None:
+        assert not target.exists(), sorted(p.name for p in target.iterdir())
+    elif pre_target == "empty":
+        assert target.is_dir() and list(target.iterdir()) == []
+    else:
+        assert sorted(p.name for p in target.iterdir()) == ["keep"]
+        assert (target / "keep").read_text() == "keep"
 
 
 @pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
@@ -566,23 +676,55 @@ def test_installer_accepts_a_valid_bundle_without_running_archive_scripts(
     release = Release(tmp_path)
     result, log, target = _run_installer(kind, verifier, release, release.sealed_archive())
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "signature OK" in result.stdout
-    assert "before extraction" in result.stdout
+    assert SIGNATURE_BANNER[(kind, verifier)] in result.stdout, result.stdout
+    for phase in ("before extraction", "after extraction", "promoted the verified bundle"):
+        assert phase in result.stdout, phase
+    assert result.stdout.index("after extraction") < result.stdout.index("promoted")
     assert not release.marker.exists(), "an archive-supplied script was executed"
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert calls[0].startswith("load -i"), calls  # first docker call: after verification
+    assert calls[0].startswith("load -i"), calls  # first docker call: after promotion
     assert any("config --images" in call for call in calls)
+    assert sorted(p.name for p in target.iterdir()) == [TOP], "staging was left behind"
     assert (target / TOP / ".env").is_file()
+    if kind == "sh":   # the Linux signature mode that was asked for is the one that ran
+        openssl_log = release.root / "openssl.log"
+        if verifier == "openssl":
+            calls = openssl_log.read_text(encoding="utf-8").splitlines()
+            assert len(calls) == 1 and calls[0].startswith("pkeyutl -verify -pubin -inkey ")
+            assert " -rawin -in " in calls[0] and " -sigfile " in calls[0]
+        else:
+            assert not openssl_log.exists(), "openssl ran although cryptography was chosen"
+
+
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_accepts_an_empty_existing_install_dir(kind: str, verifier: str,
+                                                         tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    result, _, target = _run_installer(kind, verifier, release, release.sealed_archive(),
+                                       pre_target="empty")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(p.name for p in target.iterdir()) == [TOP]
+
+
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_refuses_a_non_empty_install_dir_and_leaves_it_alone(
+        kind: str, verifier: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    result, log, target = _run_installer(kind, verifier, release, release.sealed_archive(),
+                                         pre_target="nonempty")
+    output = result.stdout + result.stderr
+    assert result.returncode != 0 and "not empty" in output.lower(), output
+    assert not log.exists()
+    _assert_untouched(kind, target, "nonempty")
 
 
 # ------------------------------------------- CRLF bundle text files (T-20 regression)
 # build_images.ps1 used to write images.lock.json with Set-Content (CRLF on Windows); the
-# POSIX installer's line-anchored sed then extracted an EMPTY api image and handed
-# `docker run` no reference ("invalid reference format"). Producer and consumer both fixed.
+# old line-oriented POSIX parser then extracted an EMPTY api image. Producer and consumer
+# are both fixed; the installers parse JSON with real parsers and normalize .env text.
 
 CRLF_FILES = {
-    # pretty-printed exactly like ConvertTo-Json: the '"api": "...",' line is the one
-    # the installer reads, and the shape that failed in the 0.5.0-t20.2 export
+    # pretty-printed exactly like ConvertTo-Json: the shape that failed in 0.5.0-t20.2
     "images.lock.json": json.dumps({"version": BUNDLE_VERSION,
                                     "images": list(TEST_IMAGES.values()),
                                     "services": TEST_IMAGES}, indent=2) + "\n",
@@ -592,7 +734,7 @@ CRLF_FILES = {
 
 
 def _crlf_resealed(release: Release) -> Callable[[Path], None]:
-    """CRLF copies of the line-parsed files, re-signed with the trusted key.
+    """CRLF copies of the text files, re-signed with the trusted key.
 
     This bypasses `seal`'s LF gate on purpose: an installer must still handle such a
     bundle (an older exporter, or a foreign one) instead of failing open or obscurely.
@@ -630,35 +772,6 @@ def test_installer_handles_crlf_lockfile_and_env_files(kind: str, verifier: str,
     assert f"PV_API_IMAGE_REPO={API_REPO}\n".encode() in env
 
 
-@pytest.mark.skipif(not SH, reason="no POSIX sh")
-def test_sh_installer_fails_closed_when_the_api_image_is_unresolvable(tmp_path: Path) -> None:
-    release = Release(tmp_path)
-    lock = json.dumps({"version": BUNDLE_VERSION, "images": list(TEST_IMAGES.values()),
-                       "services": {k: v for k, v in TEST_IMAGES.items() if k != "api"}})
-    stage = release.stage()
-    (stage / "images.lock.json").write_text(lock, encoding="utf-8", newline="\n")
-    release.seal(stage)  # validly signed, but no services.api to resolve
-    result, log, target = _run_installer("sh", "python", release, release.archive(stage))
-    assert result.returncode != 0
-    assert "api image not found in images.lock.json" in result.stderr
-    assert not any(c.startswith("run ") for c in log.read_text(encoding="utf-8").splitlines())
-    assert not (target / TOP).exists()
-
-
-def test_sh_installer_routes_every_bundle_text_reader_through_lf() -> None:
-    text = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8")
-    assert "lf() { tr -d '\\r' < \"$1\"; }" in text
-    for name in ("images.lock.json", "release.env", ".env.example"):
-        for line in text.splitlines():
-            if f'"$BUNDLE/{name}"' in line and not line.lstrip().startswith("#"):
-                # lock_images reads through lf itself (jq treats CR as JSON whitespace)
-                assert f'lf "$BUNDLE/{name}"' in line or \
-                    f'lock_images "$BUNDLE/{name}"' in line, line
-    lock_images = text.split("\nlock_images() {", 1)[1].split("\n}\n", 1)[0]
-    assert "else\n        lf \"$1\" | awk" in lock_images
-    assert 'M=$WORK/manifest.lf' in text
-
-
 @pytest.mark.parametrize("rel", ["images.lock.json", "release.env", ".env.example"])
 def test_seal_refuses_crlf_line_parsed_files(rel: str, tmp_path: Path) -> None:
     release = Release(tmp_path)
@@ -683,8 +796,9 @@ def test_export_normalizes_the_image_lock_to_lf_before_reading_or_packaging_it()
     assert '-replace "`r`n", "`n"' in build
 
 
-@pytest.mark.skipif(PWSH is None, reason="no pwsh")
+@needs_pwsh
 def test_export_dry_run_reports_a_crlf_lock_without_rewriting_it(tmp_path: Path) -> None:
+    assert PWSH
     release = Release(tmp_path)
     lock = tmp_path / "images.lock.json"
     original = CRLF_FILES["images.lock.json"].replace("\n", "\r\n").encode()
@@ -721,9 +835,38 @@ def _resign(release: Release, mutate: Callable[[dict[str, Any]], None]) -> Calla
     return tamper
 
 
+def _relisted(release: Release, rel: str, data: bytes) -> Callable[[Path], None]:
+    """Replace one bundle file and re-sign a manifest that lists its new hash: a release
+    the trusted key really signed, so only the installer's own content gates can stop it."""
+    def tamper(stage: Path) -> None:
+        (stage / rel).write_bytes(data)
+
+        def relist(manifest: dict[str, Any]) -> None:
+            for entry in manifest["files"]:
+                if entry["path"] == rel:
+                    entry["sha256"] = hashlib.sha256(data).hexdigest()
+                    entry["bytes"] = len(data)
+        _resign(release, relist)(stage)
+    return tamper
+
+
 def _drop_sbom(doc: dict[str, Any]) -> None:
     gone = doc["sbom"]["required"].pop(0)
     doc["files"] = [f for f in doc["files"] if f["path"] != gone]
+
+
+def _appended(release: Release, *infos: tarfile.TarInfo) -> Path:
+    archive = release.sealed_archive()
+    with tarfile.open(archive, "a") as tar:
+        for info in infos:
+            tar.addfile(info)
+    return archive
+
+
+def _tarinfo(name: str, kind: bytes, linkname: str = "") -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type, info.linkname, info.mode = kind, linkname, 0o755
+    return info
 
 
 TAMPERING: dict[str, Callable[[Release], Path]] = {
@@ -742,19 +885,16 @@ TAMPERING: dict[str, Callable[[Release], Path]] = {
     "foreign_key": lambda r: r.sealed_archive(lambda s: (s / "release-manifest.json.sig")
                                               .write_bytes(Ed25519PrivateKey.generate().sign(
                                                   (s / "release-manifest.json").read_bytes()))),
+    "symlink": lambda r: _appended(r, _tarinfo(f"{TOP}/scripts/link", tarfile.SYMTYPE,
+                                               "/etc/passwd")),
+    "hardlink": lambda r: _appended(r, _tarinfo(f"{TOP}/scripts/hard", tarfile.LNKTYPE,
+                                                f"{TOP}/release.env")),
+    "unlisted_empty_dir": lambda r: _appended(r, _tarinfo(f"{TOP}/extra", tarfile.DIRTYPE)),
+    "unlisted_nested_dir": lambda r: _appended(
+        r, _tarinfo(f"{TOP}/sbom/nested", tarfile.DIRTYPE),
+        _tarinfo(f"{TOP}/sbom/nested/deeper", tarfile.DIRTYPE)),
+    "traversal": lambda r: _appended(r, _tarinfo(f"{TOP}/../escape", tarfile.DIRTYPE)),
 }
-
-
-def _symlink_archive(release: Release) -> Path:
-    archive = release.sealed_archive()
-    with tarfile.open(archive, "a") as tar:
-        link = tarfile.TarInfo(f"{TOP}/scripts/link")
-        link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
-        tar.addfile(link)
-    return archive
-
-
-TAMPERING["symlink"] = _symlink_archive
 
 
 @pytest.mark.parametrize("tampering", sorted(TAMPERING))
@@ -767,9 +907,8 @@ def test_installer_fails_closed_on_tampered_bundles(kind: str, verifier: str, ta
     assert result.returncode != 0, result.stdout
     assert not release.marker.exists(), "an archive-supplied script was executed"
     assert not log.exists(), "docker was invoked for an unverified bundle"
-    assert not (target / TOP).exists(), "an unverified tree was left on disk"
-    assert "signature OK" not in result.stdout or "before extraction" not in result.stdout \
-        or tampering == "symlink"
+    assert "promoted" not in result.stdout
+    _assert_untouched(kind, target)
 
 
 @pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
@@ -780,7 +919,24 @@ def test_installer_rejects_an_untrusted_signer(kind: str, verifier: str, tmp_pat
                                          pub=other)
     assert result.returncode != 0
     assert "INVALID" in result.stderr + result.stdout
-    assert not log.exists() and not release.marker.exists() and not (target / TOP).exists()
+    assert not log.exists() and not release.marker.exists()
+    _assert_untouched(kind, target)
+
+
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_refuses_a_trusted_key_that_is_not_ed25519(kind: str, verifier: str,
+                                                            tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives.asymmetric import ec
+    release = Release(tmp_path)
+    ec_pub = tmp_path / "ec.pub.pem"
+    ec_pub.write_bytes(ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    result, log, target = _run_installer(kind, verifier, release, release.sealed_archive(),
+                                         pub=ec_pub)
+    assert result.returncode != 0
+    assert "not Ed25519" in result.stdout + result.stderr
+    assert not log.exists()
+    _assert_untouched(kind, target)
 
 
 @pytest.mark.parametrize("installer", ["install_airgap.sh", "install_airgap.ps1"])
@@ -788,98 +944,197 @@ def test_installers_never_run_archive_supplied_code_before_verification(installe
     text = (DEPLOY / installer).read_text(encoding="utf-8").split("\n#>\n", 1)[-1]  # ps1 help
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert "airgap_bundle.py" not in code, "the archive's own verifier must never be trusted"
-    assert not re.search(r"\$(BUNDLE|Bundle)\W+scripts", code.split("docker run")[0]), \
-        "no bundle script may be referenced before the post-verification steps"
-    # every extraction step (sh: embedded Python + OpenSSL/GNU tar; ps1: .NET exclusive
-    # creates) comes after a signature check and before the first use of the bundle
+    # every extraction step comes after the signature check and before the first use
     extracts = [m.start() for m in re.finditer(
-        r"def extract\(|tar -xf \"\$A\" -C|\[IO\.FileMode\]::CreateNew", code)]
-    assert extracts, "extraction step not found"
-    first_use = min(code.index(tok) for tok in ("docker load", "init_secrets.py --out")
-                    if tok in code)
-    for extract in extracts:
-        assert "signature OK" in code[:extract]
-        assert extract < first_use
-    assert code.rindex("after extraction") < first_use
+        r"def phase2_extract\(|\[IO\.FileMode\]::CreateNew", code)]
+    assert len(extracts) == 1, "extraction step not found"
+    first_use = min(code.index(tok) for tok in ("docker\", \"load", "docker load",
+                                               "init_secrets.py") if tok in code)
+    assert "signature OK" in code[:extracts[0]]
+    assert extracts[0] < code.rindex("after extraction") < first_use
 
 
-def _shell_part(text: str) -> tuple[str, str]:
-    """(shell code without comments, embedded Python verifier) of install_airgap.sh."""
-    head, rest = text.split("<<'PY'\n", 1)
-    python, tail = rest.split("\nPY\n", 1)
-    shell = "\n".join(line for line in (head + tail).splitlines()
-                      if not line.lstrip().startswith("#"))
-    return shell, python
+# ------------------------------------------- install_airgap.sh: one verifier, one owner
 
 
-def test_sh_installer_opens_the_archive_once_and_never_reopens_its_path() -> None:
-    shell, python = _shell_part((DEPLOY / "install_airgap.sh").read_text(encoding="utf-8"))
-    uses = [line.strip() for line in shell.splitlines() if "$ARCHIVE" in line]
-    # usage check, the .sha256 sidecar name, and exactly one opener per verifier
-    assert uses == ['[ -f "$ARCHIVE" ] || die "archive not found: $ARCHIVE"',
-                    'SHAFILE=$ARCHIVE.sha256',
-                    ('python3 -I "$WORK/verify.py" install "$ARCHIVE" "$PUBKEY" "$TARGET" '
-                     '"$sha_arg" "$WORK" \\'),
-                    'exec 3< "$ARCHIVE" || die "archive is unreadable"'], uses
-    openssl = shell.split('exec 3< "$ARCHIVE"', 1)[1]
-    reads = re.findall(r"\b(?:tar|sha256sum) [-<][^\n|]*", openssl.split("exec 3<&-")[0])
-    assert len(reads) >= 6, reads   # checksum, list x2, manifest, sig, hashes, extract
-    for tool in reads:
-        assert '"$A"' in tool, tool
-    assert "A=/dev/fd/3" in openssl
-    # embedded verifier: one open() of the archive; every tarfile reads that file object
-    assert python.count("open(archive") == 1
-    assert all("fileobj=fh" in call for call in re.findall(r"tarfile\.open\([^)]*\)", python))
-    install = python.split("def install(", 1)[1]
-    assert install.index("pre(fh, pub)") < install.index("extract(fh, top")
-    assert "fh.seek(0)" in python.split("def extract(", 1)[1]
+def _sh_parts() -> tuple[str, str]:
+    """(shell shim, embedded Python verifier) of install_airgap.sh."""
+    head, rest = SH_TEXT.split("exec python3 -I -c '\n", 1)
+    python, tail = rest.rsplit("\n' \"$@\"\n", 1)
+    return head + tail, python
 
 
-def test_ps1_installer_verifies_and_extracts_from_one_locked_stream() -> None:
-    text = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
-    code = "\n".join(line for line in text.split("#>", 1)[1].splitlines()
-                     if not line.lstrip().startswith("#"))
-    assert "ExtractToDirectory" not in code and "TarFile]::" not in code
-    assert "OpenRead($Archive" not in code and "Get-FileHash" not in code
-    opener = code.index("[IO.FileStream]::new((Resolve-Path -LiteralPath $Archive).Path")
-    assert "[IO.FileShare]::None" in code[opener:opener + 200]
-    after = code[opener:]
-    assert not re.search(r"\$Archive\b", after.split("\n", 1)[1]), "the archive path is reopened"
-    assert after.count("TarReader]::new($ArchiveStream, $true)") == 2   # verify, then extract
-    assert after.count("$ArchiveStream.Seek(0") == 2                     # checksum, extract
-    # the cleanup runs on every path out of the install (finally), not only in catch
-    final = code.split("} finally {")[-1]
-    assert "-not $script:Completed" in final and "Remove-Item -Recurse -Force" in final
-    assert code.rindex("$script:Completed = $true") > code.rindex("docker compose")
+def _sh_namespace() -> dict[str, Any]:
+    """Definitions of the embedded verifier (main is not run: __name__ is not __main__)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "pv_install_airgap_embedded.py"
+        source.write_text(_sh_parts()[1], encoding="utf-8")
+        return vars(_load_module("pv_install_airgap_under_test", source))
 
 
-def test_sh_installer_cleans_up_on_any_exit() -> None:
-    shell, _ = _shell_part((DEPLOY / "install_airgap.sh").read_text(encoding="utf-8"))
-    assert "trap cleanup EXIT" in shell
-    cleanup = shell.split("cleanup() {", 1)[1].split("\n}", 1)[0]
-    assert '[ "$DONE" != yes ]' in cleanup and 'rm -rf "$EXTRACTED"' in cleanup
-    assert shell.rstrip().endswith("DONE=yes")
-    assert "EXTRACTED=   #" not in shell   # never "kept" before the install completes
+def test_sh_installer_is_a_thin_shim_over_one_embedded_verifier() -> None:
+    shim, python = _sh_parts()
+    shell = "\n".join(line for line in shim.splitlines() if not line.lstrip().startswith("#"))
+    # the shim: python3 present -> exec; nothing else
+    assert shell.count("exec python3 -I -c") == 0 and SH_TEXT.count("exec python3 -I -c '") == 1
+    for gone in ("trap", "jq", "awk", "sed ", "tar ", "openssl", "sha256sum", "mktemp",
+                 "/dev/fd", "rm -rf", "mv ", "mkdir"):
+        assert gone not in shell, gone
+    assert "command -v python3" in shell
+    # a single-quoted shell word: one quote would end it
+    assert "'" not in python
+    # no hand-rolled JSON: no jq, no line/regex parsing of JSON files
+    for gone in ("jq", "awk", "lock_images", "JQ_CYCLONEDX", '.split(",")'):
+        assert gone not in python, gone
+    assert python.count("json.loads(") == 1 and "object_pairs_hook=_no_duplicate_keys" in python
+    # OpenSSL only verifies the signature, in one pkeyutl subprocess
+    assert python.count('"pkeyutl", "-verify", "-pubin"') == 1
+    assert python.count("subprocess.run(") == 3   # pkeyutl, docker run helper, image inspect
+    assert '"-rawin"' in python and '"-sigfile"' in python
 
 
-@pytest.mark.parametrize("fail_at", ["load", "config"])
+def test_sh_verifier_opens_the_archive_once_and_streams_it() -> None:
+    _, python = _sh_parts()
+    assert python.count("open(archive") == 1 and 'open(archive, "rb")' in python
+    calls = re.findall(r"tarfile\.open\([^)]*\)", python)
+    assert calls == ['tarfile.open(fileobj=fh, mode="r|")'] * 2, calls
+    assert "getmembers" not in python
+    assert "fh.seek(0)" in python.split("def phase2_extract(", 1)[1].split("\ndef ", 1)[0]
+    phase1 = python.split("def phase1(", 1)[1].split("\ndef ", 1)[0]
+    assert "MANIFEST_MAX" in phase1 and "SIG_BYTES" in phase1
+    assert "MANIFEST_MAX = 16 << 20" in python and "SIG_BYTES = 64" in python
+
+
+def test_sh_verifier_runs_the_six_phases_in_order_with_one_cleanup_owner() -> None:
+    _, python = _sh_parts()
+    main = python.split("\ndef main(", 1)[1]
+    steps = ['open(archive, "rb")', "phase1(fh", "phase2_prepare(state)",
+             "phase2_extract(fh", "phase3(state", "phase4(state", "phase5(bundle",
+             'state["completed"] = True', "finally:", "cleanup(state)"]
+    positions = [main.index(step) for step in steps]
+    assert positions == sorted(positions), steps
+    assert len(re.findall(r"^\s+cleanup\(state\)$", python, re.MULTILINE)) == 1   # main's finally
+    assert python.count("shutil.rmtree(") == 2           # both inside cleanup()
+    cleanup = python.split("def cleanup(", 1)[1].split("\ndef ", 1)[0]
+    assert 'if state["promoted"]:\n        shutil.rmtree(state["final"]' in cleanup
+    assert 'elif state["stage"] is not None:\n        shutil.rmtree(state["stage"]' in cleanup
+    assert 'os.rmdir(state["target"])' in cleanup and 'if state["created_target"]:' in cleanup
+    # phase 2 writes only below the private staging directory inside the target
+    prepare = python.split("def phase2_prepare(", 1)[1].split("\ndef ", 1)[0]
+    assert '".pv-stage-" + secrets.token_hex(8)' in prepare and "0o700" in prepare
+    # phase 4: renameat2(RENAME_NOREPLACE), "promoted" set before the staging rmdir
+    phase4 = python.split("def phase4(", 1)[1].split("\ndef ", 1)[0]
+    assert phase4.index('state["promoted"] = True') < phase4.index('os.rmdir(state["stage"])')
+    assert "RENAME_NOREPLACE) == 0" in python and "AT_FDCWD, RENAME_NOREPLACE = -100, 1" in python
+    for code in ("EEXIST", "EINVAL", "ENOSYS"):
+        assert f"errno.{code}" in phase4
+    # signals end through SystemExit(128 + n), so finally still runs
+    assert "raise SystemExit(128 + signum)" in python
+    assert '("SIGHUP", "SIGINT", "SIGTERM")' in python
+
+
+_ADVERSARIAL_JSON: dict[str, tuple[bytes, bool]] = {   # raw -> accepted by strict_json
+    "plain": (b'{"a": [1, "x"]}', True),
+    "duplicate-key": (b'{"images": ["a"], "images": ["b"]}', False),
+    "nested-duplicate-key": (b'{"x": {"k": 1, "k": 2}}', False),
+    "trailing-garbage": (b'{"a": 1}\n{', False),
+    "second-document": (b'{"a": 1} {"a": 1}', False),
+    "trailing-bracket": (b'{"a": 1} ]', False),
+    "nan": (b'{"a": NaN}', False),
+    "bom": (b'\xef\xbb\xbf{"a": 1}', False),
+    "not-utf8": (b'{"a": "\xff"}', False),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ADVERSARIAL_JSON))
+def test_sh_strict_json_accepts_exactly_one_strict_document(case: str) -> None:
+    raw, ok = _ADVERSARIAL_JSON[case]
+    strict_json = _sh_namespace()["strict_json"]
+    try:
+        strict_json(raw)
+        accepted = True
+    except ValueError:
+        accepted = False
+    assert accepted is ok
+
+
+DIGEST_A = TEST_IMAGES["api"]
+DIGEST_B = TEST_IMAGES["postgres"]
+SIGNED = [DIGEST_A, DIGEST_B]
+OTHER_DIGEST = "c" * 64   # valid format, not in the signed release
+# images.lock.json variants -> the installers' refusal (None: accepted). All are signed.
+_LOCKS: dict[str, tuple[bytes, str | None]] = {
+    "pretty": (json.dumps({"images": SIGNED, "services": TEST_IMAGES}, indent=2).encode(),
+               None),
+    "crlf": (json.dumps({"images": SIGNED, "services": TEST_IMAGES}, indent=2)
+             .replace("\n", "\r\n").encode(), None),
+    "only-in-services": (json.dumps({"images": [DIGEST_A], "services": TEST_IMAGES,
+                                     "decoy": [DIGEST_B]}).encode(),
+                         "images.lock.json does not pin exactly the signed images"),
+    "nested-images": (json.dumps({"x": {"images": SIGNED}, "images": [DIGEST_A],
+                                  "services": TEST_IMAGES}).encode(),
+                      "images.lock.json does not pin exactly the signed images"),
+    "duplicate-images-key": ((f'{{"images": ["{DIGEST_A}"], "images": ["{DIGEST_A}", '
+                              f'"{DIGEST_B}"], "services": {json.dumps(TEST_IMAGES)}}}')
+                             .encode(), "images.lock.json is not strict JSON"),
+    "embedded-newline": (json.dumps({"images": [DIGEST_A, DIGEST_B + "\n"],
+                                     "services": TEST_IMAGES}).encode(),
+                         "images.lock.json does not pin exactly the signed images"),
+    "trailing-garbage": (json.dumps({"images": SIGNED, "services": TEST_IMAGES}).encode()
+                         + b"\n{", "images.lock.json is not strict JSON"),
+    "duplicate-entry": (json.dumps({"images": [*SIGNED, DIGEST_A],
+                                    "services": TEST_IMAGES}).encode(),
+                        "images.lock.json does not pin exactly the signed images"),
+    "no-images-key": (json.dumps({"services": TEST_IMAGES}).encode(),
+                      "images.lock.json does not pin exactly the signed images"),
+    "images-not-array": (json.dumps({"images": DIGEST_A, "services": TEST_IMAGES}).encode(),
+                         "images.lock.json does not pin exactly the signed images"),
+    "nested-array": (json.dumps({"images": [SIGNED], "services": TEST_IMAGES}).encode(),
+                     "images.lock.json does not pin exactly the signed images"),
+    "not-an-object": (json.dumps(SIGNED).encode(), "images.lock.json is not a JSON object"),
+    "api-unsigned": (json.dumps({"images": SIGNED, "services": {
+        **TEST_IMAGES, "api": f"{API_REPO}@sha256:{OTHER_DIGEST}"}}).encode(),
+        "api image is not a signed release image"),
+    "api-missing": (json.dumps({"images": SIGNED, "services": {"postgres": DIGEST_B}})
+                    .encode(), "api image not found in images.lock.json"),
+    "api-empty": (json.dumps({"images": SIGNED, "services": {**TEST_IMAGES, "api": ""}})
+                  .encode(), "api image not found in images.lock.json"),
+    "api-not-string": (json.dumps({"images": SIGNED, "services": {**TEST_IMAGES, "api": 5}})
+                       .encode(), "api image not found in images.lock.json"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_LOCKS))
+def test_sh_lock_check_is_scoped_to_the_top_level_images_and_api(case: str) -> None:
+    raw, refusal = _LOCKS[case]
+    problem, api = _sh_namespace()["lock_problem"](raw, SIGNED)
+    if refusal is None:
+        assert problem is None and api == DIGEST_A
+    else:
+        assert problem is not None and problem.startswith(refusal), problem
+        assert api is None
+
+
+@pytest.mark.parametrize("case", sorted(c for c, (_, r) in _LOCKS.items() if r))
 @pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
-def test_installer_removes_the_tree_when_a_post_verification_step_fails(
-        kind: str, verifier: str, fail_at: str, tmp_path: Path) -> None:
+def test_installer_refuses_a_signed_lock_that_is_not_exactly_the_signed_set(
+        kind: str, verifier: str, case: str, tmp_path: Path) -> None:
+    """Signed adversarial images.lock.json: refused in staging, before promotion and
+    before any docker call (also `docker run` never sees an unsigned api image)."""
+    raw, refusal = _LOCKS[case]
+    assert refusal
     release = Release(tmp_path)
-    result, log, target = _run_installer(kind, verifier, release, release.sealed_archive(),
-                                         extra_env={"FAKE_DOCKER_FAIL": fail_at})
+    archive = release.sealed_archive(_relisted(release, "images.lock.json", raw))
+    result, log, target = _run_installer(kind, verifier, release, archive)
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
-    assert "after extraction" in output          # it did get past verification
-    assert log.is_file()                         # ...and on to docker
-    assert not (target / TOP).exists(), "an incomplete install was left on disk"
-    assert not release.marker.exists()
+    assert "before extraction" in output and refusal in output, output
+    assert "promoted" not in output and not log.exists()
+    _assert_untouched(kind, target)
 
 
 # ------------------------------------- signed image set vs. ambient Compose overrides
-
-OTHER_DIGEST = "c" * 64   # valid format, not in the signed release
 
 
 @pytest.mark.parametrize("override", [
@@ -898,7 +1153,7 @@ def test_installer_rejects_ambient_image_overrides(kind: str, verifier: str,
     assert result.returncode != 0, output
     assert next(iter(override)) in output and "signed release" in output
     assert not any("up -d" in call for call in log.read_text(encoding="utf-8").splitlines())
-    assert not (target / TOP).exists()
+    _assert_untouched(kind, target)
 
 
 @pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
@@ -924,7 +1179,26 @@ def test_installer_requires_compose_images_to_equal_the_signed_set(
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert "signed release" in output
-    assert not (target / TOP).exists()
+    _assert_untouched(kind, target)
+
+
+@pytest.mark.parametrize("fail_at", ["load", "config"])
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_removes_only_the_promoted_tree_when_a_docker_step_fails(
+        kind: str, verifier: str, fail_at: str, tmp_path: Path) -> None:
+    """After promotion the one cleanup owner deletes INSTALL_DIR/<top> - and an
+    INSTALL_DIR this run created - nothing else."""
+    release = Release(tmp_path)
+    result, log, target = _run_installer(kind, verifier, release, release.sealed_archive(),
+                                         extra_env={"FAKE_DOCKER_FAIL": fail_at},
+                                         pre_target="empty")
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "promoted the verified bundle" in output   # it got past promotion
+    assert log.is_file()                              # ...and on to docker
+    assert "promoted tree removed" in output
+    _assert_untouched(kind, target, "empty")         # the pre-existing dir is kept, empty
+    assert not release.marker.exists()
 
 
 # ------------------------------------------------------- SBOMs are a release gate
@@ -1062,98 +1336,96 @@ def test_seal_rejects_a_component_type_newer_than_the_spec_version(
     assert not (stage / "release-manifest.json.sig").exists()
 
 
-def _signed_with_bad_sbom(release: Release, doc: object) -> Path:
-    """A bundle whose bad SBOM IS correctly listed, hashed and signed with the trusted
-    key (seal would refuse it): only the installers' own schema gate can stop it."""
-    return _signed_with_sbom_bytes(release, json.dumps(doc).encode())
-
-
 def _signed_with_sbom_bytes(release: Release, data: bytes,
                             signer: Release | None = None) -> Path:
-    """As _signed_with_bad_sbom, with raw SBOM bytes; `signer` re-signs with another key."""
-    def tamper(stage: Path) -> None:
-        (stage / API_SBOM).write_bytes(data)
-
-        def relist(manifest: dict[str, Any]) -> None:
-            for entry in manifest["files"]:
-                if entry["path"] == API_SBOM:
-                    entry["sha256"] = hashlib.sha256(data).hexdigest()
-                    entry["bytes"] = len(data)
-        _resign(signer or release, relist)(stage)
-    return release.sealed_archive(tamper)
+    """A bundle whose (bad) API SBOM IS listed, hashed and signed - by the trusted key, or
+    by `signer`: seal would refuse it, so only the installers' own gate can stop it."""
+    return release.sealed_archive(_relisted(signer or release, API_SBOM, data))
 
 
-_NO_SH_OPENSSL = not (SH and shutil.which("openssl"))
-SBOM_GATES = [  # (installer, signature verifier, JSON tool of the OpenSSL path)
-    pytest.param("sh", "python", "python", marks=pytest.mark.skipif(not SH, reason="no sh")),
-    pytest.param("sh", "openssl", "python",
-                 marks=pytest.mark.skipif(_NO_SH_OPENSSL, reason="no sh/openssl")),
-    pytest.param("sh", "openssl", "jq", marks=pytest.mark.skipif(
-        _NO_SH_OPENSSL or not shutil.which("jq"), reason="no sh/openssl/jq")),
-    pytest.param("ps1", "python", "python", marks=pytest.mark.skipif(not PWSH, reason="no pwsh")),
-    pytest.param("ps1", "openssl", "python", marks=pytest.mark.skipif(
-        not (PWSH and shutil.which("openssl")), reason="no pwsh/openssl")),
-]
+# Signed SBOMs every installer must refuse inside staging (before promotion).
+INSTALLER_BAD_SBOMS: dict[str, bytes] = {
+    **{name: json.dumps(BAD_SBOMS[name]).encode()
+       for name in ("unknown-specVersion", "numeric-component", "version-boolean",
+                    "metadata-missing", "component-bad-type")},
+    **{name: json.dumps(_sbom_with(*NEWER_TYPE_SBOMS[name])).encode()
+       for name in ("1.4-cryptographic-asset", "1.5-cryptographic-asset")},
+    "two-documents": CYCLONEDX + b"\n" + CYCLONEDX,
+    "trailing-garbage": CYCLONEDX + b"\n{",
+    "trailing-bracket": CYCLONEDX + b" ]",
+    "duplicate-key": b'{"bomFormat": "SPDX", ' + CYCLONEDX[1:],
+}
 
 
-@pytest.mark.parametrize("bad", ["unknown-specVersion", "numeric-component",
-                                 "version-boolean", "metadata-missing", "component-bad-type"])
-@pytest.mark.parametrize(("kind", "verifier", "json_tool"), SBOM_GATES)
-def test_installer_rejects_signed_sboms_that_break_the_cyclonedx_schema(
-        kind: str, verifier: str, json_tool: str, bad: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("bad", sorted(INSTALLER_BAD_SBOMS))
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_rejects_signed_sboms_in_staging_before_promotion(
+        kind: str, verifier: str, bad: str, tmp_path: Path) -> None:
     release = Release(tmp_path)
-    archive = _signed_with_bad_sbom(release, BAD_SBOMS[bad])
-    result, log, target = _run_installer(kind, verifier, release, archive,
-                                         extra_env={"PV_AIRGAP_JSON": json_tool})
+    archive = _signed_with_sbom_bytes(release, INSTALLER_BAD_SBOMS[bad])
+    result, log, target = _run_installer(kind, verifier, release, archive)
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
-    assert "signature OK" in output, output          # signed: only the schema gate stops it
-    assert "not CycloneDX JSON" in output, output
+    assert "signature OK" in output and "before extraction" in output, output
+    assert "not CycloneDX JSON" in output, output    # Phase 3, inside staging...
+    assert "promoted" not in output                  # ...never promoted
     assert not log.exists(), "docker was invoked for a bundle with an invalid SBOM"
-    assert not (target / TOP).exists()
+    _assert_untouched(kind, target)
 
 
-@pytest.mark.skipif(not (SH and shutil.which("openssl")), reason="no sh/openssl")
-@pytest.mark.skipif(bool(shutil.which("jq") or shutil.which("python3")),
-                    reason="host has jq/python3 on PATH")
-def test_openssl_installer_fails_closed_without_a_json_validator(tmp_path: Path) -> None:
+@pytest.mark.parametrize("spec", sorted(CDX_TYPES))
+@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
+def test_installer_accepts_every_cyclonedx_spec_version_with_its_types(
+        kind: str, verifier: str, spec: str, tmp_path: Path) -> None:
     release = Release(tmp_path)
-    result, log, target = _run_installer("sh", "openssl", release, release.sealed_archive(),
-                                         python3=False)
-    assert result.returncode != 0
-    assert "needs jq or python3" in result.stderr
-    assert not log.exists() and not (target / TOP).exists()
+    doc = {**CYCLONEDX_DOC, "specVersion": spec,
+           "components": [{"type": t, "name": t} for t in CDX_TYPES[spec]]}
+    result, _, target = _run_installer(kind, verifier, release,
+                                       _signed_with_sbom_bytes(release, json.dumps(doc).encode()))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / TOP / API_SBOM).read_bytes() == json.dumps(doc).encode()
 
 
-@pytest.mark.skipif(not (SH and shutil.which("openssl")), reason="no sh/openssl")
-@pytest.mark.skipif(bool(shutil.which("jq")), reason="jq installed")
-def test_openssl_installer_refuses_a_forced_but_missing_jq(tmp_path: Path) -> None:
+@needs_pwsh
+def test_ps1_installer_never_parses_an_sbom_before_the_signature_holds(tmp_path: Path) -> None:
+    """An invalid SBOM in a bundle signed by an UNTRUSTED key is refused for its
+    signature - it is never parsed - and nothing (not even InstallDir) is left behind."""
     release = Release(tmp_path)
-    result, _, target = _run_installer("sh", "openssl", release, release.sealed_archive(),
-                                       extra_env={"PV_AIRGAP_JSON": "jq"})
-    assert result.returncode != 0 and "jq is not installed" in result.stderr
-    assert not (target / TOP).exists()
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    archive = _signed_with_sbom_bytes(release, b"\xff not json", signer=Release(other_root))
+    result, log, target = _run_installer("ps1", "python", release, archive)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "INVALID" in output and "CycloneDX" not in output, output
+    assert not log.exists() and not target.exists()
 
 
 def test_cyclonedx_rules_are_identical_in_exporter_and_installers() -> None:
-    sh = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8")
-    ps1 = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
     helper = HELPER.read_text(encoding="utf-8")
     types = ["application", "framework", "library", "container", "platform",
              "operating-system", "device", "device-driver", "firmware", "file",
              "machine-learning-model", "data", "cryptographic-asset"]
-    for text in (sh, ps1, helper):
+    for text in (SH_TEXT, PS1_TEXT, helper):
         for token in [*types, "1.4", "1.5", "1.6", "1.7"]:
             assert f'"{token}"' in text, token
-    jq = sh.split("JQ_CYCLONEDX='", 1)[1].split("'\n", 1)[0]
-    for clause in ('.bomFormat == "CycloneDX"', ".metadata | type == \"object\"",
-                   '.components | type == "array"', "type == \"number\" and . >= 1",
-                   '.name | type == "string" and length > 0'):
-        assert clause in jq, clause
-    assert 'grep -Eq \'"bomFormat"' not in sh, "substring-only SBOM check is back"
-
-
-# ------------------------------- Codex audit of 83426a1: regression tests (T-20 r3)
+    helper_ns = _load_module("airgap_bundle_rules_under_test", HELPER)
+    embedded = _sh_namespace()
+    assert {k: list(v) for k, v in helper_ns.CYCLONEDX_COMPONENT_TYPES.items()} == CDX_TYPES
+    assert {k: list(v) for k, v in embedded["COMPONENT_TYPES"].items()} == CDX_TYPES
+    for name, doc in BAD_SBOMS.items():
+        assert embedded["cyclonedx_problem"](json.dumps(doc).encode()), name
+        assert helper_ns.cyclonedx_doc_problem(doc), name
+    for case, (spec, ctype) in NEWER_TYPE_SBOMS.items():
+        doc = _sbom_with(spec, ctype)
+        assert "invalid type" in (helper_ns.cyclonedx_doc_problem(doc) or ""), case
+        assert "invalid type" in (embedded["cyclonedx_problem"](json.dumps(doc)) or ""), case
+    assert embedded["cyclonedx_problem"](json.dumps(_sbom_with("1.7", "data"))) is None
+    # .ps1 carries the same table: 1.4 never lists a 1.5/1.6 type
+    types14 = re.search(r"\$CdxTypes14 = @\(([^)]*)\)", PS1_TEXT)
+    assert types14 and sorted(re.findall(r'"([a-z-]+)"', types14.group(1))) == \
+        sorted(CDX_TYPES_14)
+    assert '$CdxTypes16 = $CdxTypes15 + @("cryptographic-asset")' in PS1_TEXT
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -1165,169 +1437,277 @@ def _load_module(name: str, path: Path) -> Any:
     return module
 
 
-def _bundle_module() -> Any:
-    return _load_module("airgap_bundle_under_test", HELPER)
+# ------------------------------- install_airgap.sh phases driven in-process on Linux
+# The embedded verifier is loaded from install_airgap.sh and its real main() is run on a
+# real bundle; one phase is wrapped to observe it or to inject the concurrent event.
+
+_INPROC = """import errno, json, os, shutil, signal, sys, tempfile
+installer, archive, pub, mode, alt = sys.argv[1:6]
+text = open(installer, encoding="utf-8").read()
+quote = chr(39)
+code = text.split("exec python3 -I -c " + quote + "\\n", 1)[1]
+code = code.rsplit("\\n" + quote + " \\"$@\\"\\n", 1)[0]
+ns = {"__name__": "pv_install_airgap_under_test"}
+exec(compile(code, installer, "exec"), ns)
+work = tempfile.mkdtemp(prefix="pv-inproc-", dir="/tmp" if mode != "drvfs" else alt)
+target = os.path.join(work, "install")
+seen = {}
+real_phase3 = ns["phase3"]
+
+def phase3(state, top, *args):
+    st = os.stat(state["stage"])
+    seen["stage_mode"] = oct(st.st_mode & 0o777)
+    seen["stage_parent_is_target"] = os.path.dirname(state["stage"]) == state["target"]
+    seen["stage_name"] = os.path.basename(state["stage"])
+    seen["same_device"] = st.st_dev == os.stat(state["target"]).st_dev
+    seen["target_during_phase3"] = sorted(os.listdir(state["target"]))
+    api = real_phase3(state, top, *args)
+    if mode == "race":
+        os.mkdir(os.path.join(state["target"], top))
+        with open(os.path.join(state["target"], top, "theirs"), "w") as out:
+            out.write("theirs")
+    if mode == "sigterm":
+        os.kill(os.getpid(), signal.SIGTERM)
+    return api
+
+ns["phase3"] = phase3
+if mode == "einval":
+    ns["renameat2_noreplace"] = lambda src, dst: errno.EINVAL
+if mode == "ok":
+    ns["phase5"] = lambda bundle, *a: seen.__setitem__(
+        "target_in_phase5", sorted(os.listdir(os.path.dirname(bundle))))
+try:
+    rc = ns["main"]([archive, pub, target, "--no-start"])
+except SystemExit as exc:
+    rc = exc.code
+report = {"rc": rc, "seen": seen, "target": None, "theirs": None}
+if os.path.isdir(target):
+    report["target"] = sorted(os.listdir(target))
+    top_dir = os.path.join(target, "petrovault-airgap-9.9.9-test")
+    if os.path.isdir(top_dir):
+        report["top"] = sorted(os.listdir(top_dir))
+        theirs = os.path.join(top_dir, "theirs")
+        if os.path.isfile(theirs):
+            report["theirs"] = open(theirs).read()
+print("REPORT " + json.dumps(report), flush=True)
+shutil.rmtree(work, ignore_errors=True)
+"""
 
 
-def _sh_embedded_module(tmp_path: Path) -> dict[str, Any]:
-    """Namespace of install_airgap.sh's embedded verifier (definitions only)."""
-    _, python = _shell_part((DEPLOY / "install_airgap.sh").read_text(encoding="utf-8"))
-    definitions = tmp_path / "embedded_verify.py"
-    definitions.write_text(python.split('\nif sys.argv[1] == "install":', 1)[0],
-                           encoding="utf-8")
-    return vars(_load_module("embedded_verify_under_test", definitions))
-
-
-def test_cyclonedx_type_map_is_per_spec_version_everywhere(tmp_path: Path) -> None:
-    """(b) The exporter and the embedded sh verifier use the SAME per-version map."""
-    helper = _bundle_module()
-    assert {k: list(v) for k, v in helper.CYCLONEDX_COMPONENT_TYPES.items()} == CDX_TYPES
-    embedded = _sh_embedded_module(tmp_path)
-    assert {k: list(v) for k, v in embedded["COMPONENT_TYPES"].items()} == CDX_TYPES
-    for case, (spec, ctype) in NEWER_TYPE_SBOMS.items():
-        doc = _sbom_with(spec, ctype)
-        assert "invalid type" in (helper.cyclonedx_doc_problem(doc) or ""), case
-        assert "invalid type" in (embedded["cyclonedx_problem"](json.dumps(doc)) or ""), case
-    assert helper.cyclonedx_doc_problem(_sbom_with("1.6", "cryptographic-asset")) is None
-    assert embedded["cyclonedx_problem"](json.dumps(_sbom_with("1.7", "data"))) is None
-    # .ps1 and jq carry the same table: 1.4 never lists a 1.5/1.6 type
-    ps1 = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
-    types14 = re.search(r"\$CdxTypes14 = @\(([^)]*)\)", ps1)
-    assert types14 and sorted(re.findall(r'"([a-z-]+)"', types14.group(1))) == \
-        sorted(CDX_TYPES_14)
-    assert '$CdxTypes16 = $CdxTypes15 + @("cryptographic-asset")' in ps1
-    jq = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8") \
-        .split("JQ_CYCLONEDX='", 1)[1].split("'\n", 1)[0]
-    jq14 = re.search(r'"1\.4": \[([^\]]*)\]', jq)
-    assert jq14 and sorted(re.findall(r'"([a-z-]+)"', jq14.group(1))) == sorted(CDX_TYPES_14)
-    assert "$types[.specVersion] as $allowed" in jq
-
-
-@pytest.mark.parametrize("case", ["1.4-cryptographic-asset", "1.5-cryptographic-asset"])
-@pytest.mark.parametrize(("kind", "verifier", "json_tool"), SBOM_GATES)
-def test_installer_rejects_a_signed_sbom_with_a_type_newer_than_its_spec_version(
-        kind: str, verifier: str, json_tool: str, case: str, tmp_path: Path) -> None:
-    """(b) A 1.4 BOM declaring 1.6's `cryptographic-asset` is refused by every installer
-    path, before the tree reaches the install directory."""
-    release = Release(tmp_path)
-    archive = _signed_with_bad_sbom(release, _sbom_with(*NEWER_TYPE_SBOMS[case]))
-    result, log, target = _run_installer(kind, verifier, release, archive,
-                                         extra_env={"PV_AIRGAP_JSON": json_tool})
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "signature OK" in output and "not CycloneDX JSON" in output, output
-    assert not log.exists(), "docker was invoked for a bundle with an invalid SBOM"
-    assert not (target / TOP).exists()
-    if kind == "ps1":   # in memory: the install directory was never created
-        assert not target.exists(), "ps1 wrote to the install directory before the SBOM gate"
-
-
-@pytest.mark.skipif(not (SH and shutil.which("openssl")), reason="no sh/openssl")
-@pytest.mark.parametrize("extra", ["empty-dir", "nested-empty-dir"])
-def test_openssl_installer_rejects_unlisted_paths_in_staging(extra: str,
-                                                             tmp_path: Path) -> None:
-    """(a) A signed bundle whose archive smuggles an extra (empty) directory - invisible
-    to the file-only manifest comparison - is rejected in staging; neither the target nor
-    the staging/work directory survives."""
+def _inproc(tmp_path: Path, mode: str) -> tuple[dict[str, Any], str]:
+    assert POSIX is not None
     release = Release(tmp_path)
     archive = release.sealed_archive()
-    names = {"empty-dir": [f"{TOP}/extra"],
-             "nested-empty-dir": [f"{TOP}/sbom/nested", f"{TOP}/sbom/nested/deeper"]}[extra]
-    with tarfile.open(archive, "a") as tar:
-        for name in names:
-            info = tarfile.TarInfo(name)
-            info.type, info.mode = tarfile.DIRTYPE, 0o755
-            tar.addfile(info)
-    tmpdir = tmp_path / "tmp"
-    tmpdir.mkdir()
-    result, log, target = _run_installer("sh", "openssl", release, archive,
-                                         extra_env={"TMPDIR": _msys(tmpdir)})
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "before extraction" in output, output     # passed every pre-extraction check
-    assert "unexpected or missing paths in staging" in output, output
-    assert not log.exists(), "docker was invoked for an unverified bundle"
-    assert not (target / TOP).exists(), "the staged tree reached the install directory"
-    assert list(tmpdir.iterdir()) == [], "staging/work directory was left behind"
+    script = tmp_path / "inproc.py"
+    script.write_text(_INPROC, encoding="utf-8", newline="\n")
+    alt = tmp_path / "drvfs"
+    alt.mkdir()
+    result = subprocess.run(  # nosec B603 - fixed argv, no shell
+        [*POSIX, "python3", "-I", _lx(script), _lx(DEPLOY / "install_airgap.sh"),
+         _lx(archive), _lx(release.pub_pem), mode, _lx(alt)],
+        check=False, capture_output=True, text=True, timeout=300)
+    lines = [x for x in result.stdout.splitlines() if x.startswith("REPORT ")]
+    assert result.returncode == 0 and lines, result.stdout + result.stderr
+    return json.loads(lines[-1][len("REPORT "):]), result.stdout + result.stderr
 
 
-@pytest.mark.skipif(not (SH and shutil.which("openssl")), reason="no sh/openssl")
-def test_openssl_installer_stages_then_moves_and_leaves_no_staging(tmp_path: Path) -> None:
-    release = Release(tmp_path)
-    tmpdir = tmp_path / "tmp"
-    tmpdir.mkdir()
-    result, _, target = _run_installer("sh", "openssl", release, release.sealed_archive(),
-                                       extra_env={"TMPDIR": _msys(tmpdir)})
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (target / TOP / ".env").is_file()
-    assert sorted(p.name for p in target.iterdir()) == [TOP]
-    assert list(tmpdir.iterdir()) == []
+@needs_linux
+def test_sh_stages_privately_inside_the_target_and_promotes_atomically(tmp_path: Path) -> None:
+    report, output = _inproc(tmp_path, "ok")
+    assert report["rc"] == 0, output
+    seen = report["seen"]
+    assert seen["stage_mode"] == "0o700"
+    assert seen["stage_parent_is_target"] and seen["same_device"]
+    assert re.fullmatch(r"\.pv-stage-[0-9a-f]{16}", seen["stage_name"])
+    assert seen["target_during_phase3"] == [seen["stage_name"]]   # nothing else in TARGET
+    assert seen["target_in_phase5"] == [TOP]                      # staging already removed
+    assert report["target"] == [TOP]
 
 
-def test_openssl_installer_verifies_everything_in_staging_before_the_move() -> None:
-    """(a) Static order: extract into $WORK/stage (never into $TARGET), then the tree
-    allowlist, re-hash, SBOM gate and lock check on the staged tree, then mv."""
-    shell, _ = _shell_part((DEPLOY / "install_airgap.sh").read_text(encoding="utf-8"))
-    openssl = shell.split('exec 3< "$ARCHIVE"', 1)[1]
-    assert "STAGE=$WORK/stage" in openssl
-    assert '-C "$TARGET"' not in openssl, "the OpenSSL path extracts into the target"
-    steps = ['tar -xf "$A" -C "$STAGE"', 'find "$STAGE" -mindepth 1 ! -type f ! -type d',
-             'cmp -s "$WORK/expected-tree" "$WORK/staged-tree"',
-             'sha256sum --quiet --strict -c "$WORK/listed"', 'check_sboms "$STAGED"',
-             'lock_images "$STAGED/images.lock.json"', 'mv -T "$STAGED" "$DEST"']
-    positions = [openssl.index(step) for step in steps]
-    assert positions == sorted(positions), steps
-    # $EXTRACTED (removed by cleanup) is only owned once the atomic mkdir claimed it
-    move = openssl[openssl.index('mkdir "$DEST"'):]
-    assert move.index("TARGET_CREATED=1 EXTRACTED=$DEST") < move.index('mv -T "$STAGED"')
-    cleanup = shell.split("cleanup() {", 1)[1].split("\n}", 1)[0]
-    assert 'rm -rf "$WORK"' in cleanup   # staging lives under $WORK
+@needs_linux
+def test_sh_promotion_never_replaces_or_nests_into_a_concurrently_created_top(
+        tmp_path: Path) -> None:
+    """Another process creates INSTALL_DIR/<top> between verification and promotion:
+    renameat2(RENAME_NOREPLACE) fails with EEXIST; its tree is left exactly as it was and
+    only this run's staging directory is removed."""
+    report, output = _inproc(tmp_path, "race")
+    assert report["rc"] == 1, output
+    assert "already exists" in output and "left untouched" in output, output
+    assert report["target"] == [TOP], "staging was left behind"
+    assert report["top"] == ["theirs"] and report["theirs"] == "theirs", "bundle was nested"
 
 
-def _lock_with_api(api: str | None) -> Callable[[Path], None]:
-    def tamper(stage: Path) -> None:
-        services = {k: v for k, v in TEST_IMAGES.items() if k != "api"}
-        if api is not None:
-            services["api"] = api
-        (stage / "images.lock.json").write_text(
-            json.dumps({"version": BUNDLE_VERSION, "images": list(TEST_IMAGES.values()),
-                        "services": services}), encoding="utf-8", newline="\n")
-    return tamper
+@needs_linux
+def test_sh_promotion_fails_closed_without_rename_noreplace(tmp_path: Path) -> None:
+    report, output = _inproc(tmp_path, "einval")
+    assert report["rc"] == 1
+    assert "atomic no-replace rename" in output and "EINVAL" in output, output
+    assert "install_airgap.ps1" in output and "ext4/xfs" in output
+    assert report["target"] is None, "the install directory this run created survived"
 
 
-@pytest.mark.skipif(PWSH is None, reason="no pwsh")
-@pytest.mark.parametrize("api", [f"{API_REPO}@sha256:{OTHER_DIGEST}", None, ""],
-                         ids=["unsigned-digest", "missing", "empty"])
-def test_ps1_installer_requires_a_signed_api_image_before_docker_run(
-        api: str | None, tmp_path: Path) -> None:
-    """(c) services.api is checked against the signed image set before `docker run`
-    (images.lock.json `images` stays the signed set, so only this check can stop it)."""
-    release = Release(tmp_path)
-    stage = release.stage()
-    _lock_with_api(api)(stage)
-    release.seal(stage)              # validly signed, but services.api is not signed
-    result, log, target = _run_installer("ps1", "python", release, release.archive(stage))
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    expected = "api image is not a signed release image" if api else \
-        "api image not found in images.lock.json"
-    assert expected in output, output
-    calls = log.read_text(encoding="utf-8").splitlines()
-    assert any(c.startswith("load ") for c in calls)            # it got past verification
-    assert not any(c.startswith("run ") for c in calls), "docker run got an unsigned image"
-    assert not (target / TOP).exists()
+@pytest.mark.skipif(os.name != "nt" or POSIX is None, reason="needs a Windows drive in WSL")
+def test_sh_promotion_on_a_windows_drive_fails_closed_for_real(tmp_path: Path) -> None:
+    """Real renameat2 on /mnt/c (9p/drvfs): EINVAL -> fail closed, nothing left behind."""
+    report, output = _inproc(tmp_path, "drvfs")
+    assert report["rc"] == 1
+    assert "atomic no-replace rename" in output and "EINVAL" in output, output
+    assert report["target"] is None
 
 
-def test_ps1_installer_checks_api_membership_before_docker_run() -> None:
-    """(c) Static order, matching install_airgap.sh."""
-    text = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
-    code = "\n".join(line for line in text.split("#>", 1)[1].splitlines()
+@needs_linux
+def test_sh_signal_runs_the_single_cleanup_and_exits_128_plus_signal(tmp_path: Path) -> None:
+    report, output = _inproc(tmp_path, "sigterm")
+    assert report["rc"] == 143, output
+    assert "FAILED (nothing installed)" in output
+    assert report["target"] is None, "staging or the created install dir survived SIGTERM"
+
+
+# ------------------------------------------------- install_airgap.ps1 static/function
+
+
+def test_installer_contract_is_documented_in_spec_readme_and_runbook() -> None:
+    spec = (ROOT / "docs" / "SPEC.md").read_text(encoding="utf-8")
+    row6 = next(line for line in spec.splitlines() if line.startswith("| 6 | Air-gap trust"))
+    row7 = next(line for line in spec.splitlines() if line.startswith("| 7 | SBOMs are"))
+    runbook = (DEPLOY / "AIRGAP_INSTALL.md").read_text(encoding="utf-8")
+    readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    for text in (row6, runbook, readme):
+        for needle in (".pv-stage-", "renameat2", "RENAME_NOREPLACE", "FileShare.None",
+                       "openssl pkeyutl" if text is not readme else "pkeyutl"):
+            assert needle in text, needle
+    for text in (row6, row7, runbook, readme):
+        for gone in ("`jq` filter", "jq` (preferred)", "/dev/fd", "fd 3", "EXIT` trap",
+                     "GNU tar", "OpenSSL path"):
+            assert gone not in text, gone
+    for needle in ("python3", "ext4", "install_airgap.ps1"):
+        assert needle in runbook, needle
+    assert "EINVAL" in row6 and "ENOSYS" in row6 and "16 MiB" in row6
+
+
+def _ps1_code() -> str:
+    return "\n".join(line for line in PS1_TEXT.split("#>", 1)[1].splitlines()
                      if not line.lstrip().startswith("#"))
-    run = code.index("docker run")
-    member = code.index("if ($ApiImage -cnotin $SignedImages) { throw")
-    empty = code.index('throw "api image not found in images.lock.json"')
-    assert empty < member < run
-    assert code.index("$SignedImages = ") < member
+
+
+def test_ps1_installer_verifies_and_extracts_from_one_locked_stream() -> None:
+    code = _ps1_code()
+    assert "ExtractToDirectory" not in code and "TarFile]::" not in code
+    assert "OpenRead($Archive" not in code and "Get-FileHash" not in code
+    opener = code.index("[IO.FileStream]::new($ArchivePath")
+    assert "[IO.FileShare]::None" in code[opener:opener + 200]
+    after = code[opener:]
+    assert not re.search(r"\$Archive(Path)?\b", after.split("\n", 1)[1]), "archive reopened"
+    assert after.count("TarReader]::new($ArchiveStream, $true)") == 2   # verify, then extract
+    assert after.count("$ArchiveStream.Seek(0") == 2                     # checksum, extract
+    assert "ConvertFrom-Json" not in code, "lenient JSON parsing is back"
+
+
+def test_ps1_installer_runs_the_six_phases_in_order_with_one_cleanup_owner() -> None:
+    code = _ps1_code()
+    steps = ["[IO.FileStream]::new($ArchivePath", "Confirm-Signature $KeyDer",
+             'Join-Path $InstallDir (".pv-stage-"', "New-PrivateDirectory $script:Stage",
+             "[IO.FileMode]::CreateNew", "Get-ChildItem -Recurse -Force -LiteralPath $script:Stage",
+             "Get-CycloneDxProblem $Parsed[$rel]", "Get-VerifiedApiImage $Parsed",
+             "Move-StagedBundle $StagedTop $Bundle", "$script:Promoted = $true",
+             "[IO.Directory]::Delete($script:Stage, $false)", "docker load",
+             "docker run", "config --images", "$script:Completed = $true"]
+    positions = [code.index(step) for step in steps]
+    assert positions == sorted(positions), steps
+    # the first pass buffers only the manifest and signature, each with a hard cap
+    first_pass = code.split("TarReader]::new($ArchiveStream, $true)")[1]
+    assert first_pass.count("$data.CopyTo($buffer)") == 1
+    assert "$ManifestMaxBytes = 16MB" in code and "$SigBytesExact = 64" in code
+    final = code.split("} finally {")[-1]
+    for needle in ("if ($script:Promoted)", "Remove-Item -Recurse -Force -LiteralPath $script:FinalDest",
+                   "Remove-Item -Recurse -Force -LiteralPath $script:Stage",
+                   "if ($script:CreatedInstallDir)", "[IO.Directory]::Delete($InstallDir, $false)"):
+        assert needle in final, needle
+    assert code.count("Remove-Item -Recurse -Force -LiteralPath $script:") == 3   # all in finally
+    assert "\\z'" in code.split("$DigestRef = ", 1)[1].split("\n", 1)[0]
+
+
+def _ps1_functions(*names: str) -> str:
+    """Source of named functions of install_airgap.ps1, plus the constants they use."""
+    out = [PS1_TEXT[PS1_TEXT.index("$ManifestName = "):PS1_TEXT.index("# Cleanup state")]]
+    for name in names:
+        start = PS1_TEXT.index(f"function {name}(")
+        end = PS1_TEXT.index("\n}\n", start) + 3
+        out.append(PS1_TEXT[start:end])
+    return "$ErrorActionPreference = 'Stop'\n" + "\n".join(out)
+
+
+def _pwsh_script(tmp_path: Path, body: str, *args: str) -> subprocess.CompletedProcess[str]:
+    assert PWSH
+    script = tmp_path / "t.ps1"
+    script.write_text(body, encoding="utf-8")
+    return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File",  # nosec B603
+                           str(script), *args], check=False, capture_output=True,
+                          text=True, timeout=120)
+
+
+@needs_pwsh
+@pytest.mark.parametrize("existing", ["populated", "empty"])
+def test_ps1_promotion_never_replaces_or_nests_into_an_existing_top(existing: str,
+                                                                    tmp_path: Path) -> None:
+    body = _ps1_functions("Move-StagedBundle") + r"""
+$src = Join-Path $args[0] "stage\top"; $dst = Join-Path $args[0] "top"
+[void][IO.Directory]::CreateDirectory($src); Set-Content -LiteralPath (Join-Path $src "ours") "ours"
+[void][IO.Directory]::CreateDirectory($dst)
+if ($args[1] -eq "populated") { Set-Content -LiteralPath (Join-Path $dst "theirs") "theirs" }
+try { Move-StagedBundle $src $dst; "MOVED" } catch { "ERROR: $($_.Exception.Message)" }
+"""
+    result = _pwsh_script(tmp_path, body, str(tmp_path), existing)
+    assert "already exists" in result.stdout and "left untouched" in result.stdout, \
+        result.stdout + result.stderr
+    theirs = sorted(p.name for p in (tmp_path / "top").iterdir())
+    assert theirs == (["theirs"] if existing == "populated" else []), "bundle was nested"
+    assert (tmp_path / "stage" / "top" / "ours").is_file()   # finally deletes staging
+
+
+@needs_pwsh
+def test_ps1_promotion_moves_onto_an_absent_top(tmp_path: Path) -> None:
+    body = _ps1_functions("Move-StagedBundle") + r"""
+$src = Join-Path $args[0] "stage\top"
+[void][IO.Directory]::CreateDirectory($src); Set-Content -LiteralPath (Join-Path $src "ours") "ours"
+Move-StagedBundle $src (Join-Path $args[0] "top"); "MOVED"
+"""
+    result = _pwsh_script(tmp_path, body, str(tmp_path))
+    assert "MOVED" in result.stdout, result.stdout + result.stderr
+    assert (tmp_path / "top" / "ours").is_file() and not (tmp_path / "stage" / "top").exists()
+
+
+@needs_pwsh
+def test_ps1_staging_directory_is_private(tmp_path: Path) -> None:
+    body = _ps1_functions("New-PrivateDirectory") + r"""
+$dir = Join-Path $args[0] ".pv-stage-test"
+New-PrivateDirectory $dir
+$acl = Get-Acl -LiteralPath $dir
+"PROTECTED=$($acl.AreAccessRulesProtected)"
+foreach ($r in $acl.Access) { "RULE=$($r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value)" }
+"ME=$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+"""
+    result = _pwsh_script(tmp_path, body, str(tmp_path))
+    lines = result.stdout.split()
+    assert "PROTECTED=True" in lines, result.stdout + result.stderr
+    me = next(x for x in lines if x.startswith("ME="))[3:]
+    rules = {x[5:] for x in lines if x.startswith("RULE=")}
+    assert rules == {me, "S-1-5-18", "S-1-5-32-544"}, rules
+
+
+@needs_pwsh
+@pytest.mark.parametrize("case", sorted(_ADVERSARIAL_JSON))
+def test_ps1_strict_json_matches_the_sh_verifier(case: str, tmp_path: Path) -> None:
+    raw, ok = _ADVERSARIAL_JSON[case]
+    (tmp_path / "doc.json").write_bytes(raw)
+    body = _ps1_functions("Assert-NoDuplicateKey", "Read-StrictJson") + r"""
+$Kind = [Text.Json.JsonValueKind]
+try { $d = Read-StrictJson ([IO.File]::ReadAllBytes($args[0])); $d.Dispose(); "ACCEPTED" }
+catch { "REJECTED" }
+"""
+    result = _pwsh_script(tmp_path, body, str(tmp_path / "doc.json"))
+    assert result.stdout.strip() == ("ACCEPTED" if ok else "REJECTED"), \
+        result.stdout + result.stderr
 
 
 def _wheel(directory: Path, name: str, version: str,
@@ -1598,300 +1978,3 @@ def test_helm_rollback_hook_misconfiguration_fails_closed(extra: list[str],
     assert result.returncode != 0
     assert message in result.stderr, result.stderr
 
-
-# ---------------------------------------------------------------------------
-# Codex audit of 364b420: lockfile scope, atomic target ownership and resilient cleanup,
-# single-document jq SBOM gate, post-signature (non-buffered) SBOM gate in install_airgap.ps1.
-
-SH_TEXT = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8")
-PS1_TEXT = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
-DIGEST_A = TEST_IMAGES["api"]
-DIGEST_B = TEST_IMAGES["postgres"]
-
-
-def _sh_function(name: str) -> str:
-    """The source of one shell function of install_airgap.sh (up to its closing brace)."""
-    start = SH_TEXT.index(f"\n{name}() {{") + 1
-    return SH_TEXT[start:SH_TEXT.index("\n}\n", start) + 3]
-
-
-def _lock_with_images_outside_the_array(release: Release) -> Path:
-    """Signed bundle whose lock pins only the api image in `images`; the other signed
-    digest appears only in `services` and an unrelated key. A substring scan of the
-    whole file sees the full signed set - only a check scoped to `images` refuses it."""
-    def tamper(stage: Path) -> None:
-        data = json.dumps({"version": BUNDLE_VERSION, "images": [DIGEST_A],
-                           "services": TEST_IMAGES, "decoy": [DIGEST_B]},
-                          indent=2).encode()
-        (stage / "images.lock.json").write_bytes(data)
-
-        def relist(manifest: dict[str, Any]) -> None:
-            for entry in manifest["files"]:
-                if entry["path"] == "images.lock.json":
-                    entry["sha256"] = hashlib.sha256(data).hexdigest()
-                    entry["bytes"] = len(data)
-        _resign(release, relist)(stage)
-    return release.sealed_archive(tamper)
-
-
-@pytest.mark.parametrize(("kind", "verifier"), INSTALLERS)
-def test_installer_lock_check_ignores_digests_outside_the_images_array(
-        kind: str, verifier: str, tmp_path: Path) -> None:
-    """(a) Finding 1: digest strings elsewhere in images.lock.json cannot satisfy it."""
-    release = Release(tmp_path)
-    result, log, target = _run_installer(kind, verifier, release,
-                                         _lock_with_images_outside_the_array(release))
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "signature OK" in output, output          # signed: only the lock check stops it
-    assert "images.lock.json does not pin exactly the signed images" in output, output
-    assert not log.exists(), "docker was invoked for a bundle with a mismatched lock"
-    assert not (target / TOP).exists()
-
-
-_LOCKS: dict[str, tuple[str, list[str] | None]] = {   # text -> accepted entries (None: refused)
-    "pretty": (json.dumps({"images": [DIGEST_A, DIGEST_B], "services": TEST_IMAGES},
-                          indent=2), [DIGEST_A, DIGEST_B]),
-    "single-line": (json.dumps({"version": "1", "images": [DIGEST_A, DIGEST_B]}),
-                    [DIGEST_A, DIGEST_B]),
-    "crlf": (json.dumps({"images": [DIGEST_A]}, indent=2).replace("\n", "\r\n"),
-             [DIGEST_A]),
-    "only-in-services": (json.dumps({"images": [DIGEST_A], "services": {"pg": DIGEST_B}}),
-                         [DIGEST_A]),
-    "no-images-key": (json.dumps({"services": TEST_IMAGES}), None),
-    "empty-images": (json.dumps({"images": [], "services": TEST_IMAGES}), None),
-    "images-not-array": (json.dumps({"images": DIGEST_A}), None),
-    "two-images-keys": (json.dumps({"x": {"images": [DIGEST_B]}, "images": [DIGEST_A]}), None),
-    "non-string-entry": (json.dumps({"images": [DIGEST_A, 5]}), None),
-    "nested-array": (json.dumps({"images": [[DIGEST_A]]}), None),
-}
-
-
-@pytest.mark.skipif(not SH, reason="no POSIX sh")
-@pytest.mark.parametrize("case", sorted(_LOCKS))
-def test_sh_lock_images_reads_only_the_images_array(case: str, tmp_path: Path) -> None:
-    """(a) lock_images (jq when installed, else the bounded parser) yields exactly the
-    `images` entries, or fails / yields a non-digest entry the caller then refuses."""
-    assert SH
-    text, accepted = _LOCKS[case]
-    (tmp_path / "lock.json").write_bytes(text.encode())
-    script = SH_TEXT[SH_TEXT.index("\nlf() ") + 1:].split("\n", 1)[0] + "\n"   # one line
-    script += _sh_function("lock_images") + 'lock_images "$1"\n'
-    (tmp_path / "t.sh").write_text(script, encoding="utf-8", newline="\n")
-    result = subprocess.run([SH, _msys(tmp_path / "t.sh"),  # nosec B603 - fixed argv
-                             _msys(tmp_path / "lock.json")],
-                            check=False, capture_output=True, text=True, timeout=60)
-    lines = result.stdout.splitlines()
-    ok = result.returncode == 0 and bool(lines) and all(DIGEST_REF.match(x) for x in lines)
-    assert (lines if ok else None) == accepted, (result.returncode, lines, result.stderr)
-
-
-def test_sh_lock_checks_are_scoped_to_the_images_array() -> None:
-    """(a) Static: no whole-file digest scan of the lock remains."""
-    shell, _ = _shell_part(SH_TEXT)
-    assert 'grep -oE "\\"[^\\"]*@sha256' not in shell
-    assert shell.count('lock_images "$') == 2      # staged check (OpenSSL) and step 5
-    body = _sh_function("lock_images")
-    assert "'if length == 1 and (.[0] | type) == \"object\" and (.[0].images | type) == \"array\"" \
-        in body and "jq -e -r -s" in body
-    assert 'gsub(/"images"[ \\t\\n]*:/, "&") != 1' in body
-
-
-_RACE_SHIM = """#!/bin/sh
-# Another process creates $PV_TEST_RACE the instant before this tool touches it.
-for a in "$@"; do last=$a; done
-if [ "${{last:-}}" = "$PV_TEST_RACE" ]; then
-    '{mkdir}' -p "$PV_TEST_RACE" && : > "$PV_TEST_RACE/theirs"
-fi
-exec '{real}' "$@"
-"""
-
-
-@pytest.mark.skipif(not (SH and shutil.which("openssl") and shutil.which("mkdir")
-                         and shutil.which("mv")), reason="no sh/openssl/mkdir/mv")
-def test_openssl_installer_never_nests_into_or_deletes_a_concurrently_created_target(
-        tmp_path: Path) -> None:
-    """(b) Finding 2: $TARGET/$TOP is created by another process at the last moment -
-    right before the installer's mkdir claim or its mv (the old check-then-move window).
-    The atomic claim fails: nothing is moved into it, the other process's tree is left
-    intact, and staging/work is still removed."""
-    race_bin = tmp_path / "race-bin"
-    race_bin.mkdir()
-    mkdir = shutil.which("mkdir")
-    assert mkdir
-    for tool in ("mkdir", "mv"):
-        real = shutil.which(tool)
-        assert real
-        (race_bin / tool).write_text(_RACE_SHIM.format(mkdir=_msys(Path(mkdir)),
-                                                       real=_msys(Path(real))),
-                                     encoding="utf-8", newline="\n")
-        (race_bin / tool).chmod(0o755)
-    release = Release(tmp_path)
-    target = release.root / "install"
-    tmpdir = tmp_path / "tmp"
-    tmpdir.mkdir()
-    result, log, _ = _run_installer(
-        "sh", "openssl", release, release.sealed_archive(),
-        extra_env={"TMPDIR": _msys(tmpdir), "PV_TEST_RACE": _msys(target / TOP),
-                   "PATH": str(race_bin) + os.pathsep + os.environ["PATH"]})
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert (target / TOP / "theirs").is_file(), "a directory this run did not create was deleted"
-    assert sorted(p.name for p in (target / TOP).iterdir()) == ["theirs"], "bundle was nested"
-    assert "install directory changed during verification" in output, output
-    assert not log.exists()
-    assert list(tmpdir.iterdir()) == [], "staging/work directory was left behind"
-
-
-def test_sh_installer_claims_the_target_atomically_before_owning_it() -> None:
-    """(b) Static: mkdir claim -> TARGET_CREATED=1 -> mv -T; no check-then-move."""
-    shell, python = _shell_part(SH_TEXT)
-    openssl = shell.split('exec 3< "$ARCHIVE"', 1)[1]
-    assert '[ ! -e "$TARGET/$TOP" ]' not in openssl
-    claim = openssl.index('mkdir "$DEST" 2>/dev/null || die')
-    owned = openssl.index("TARGET_CREATED=1 EXTRACTED=$DEST")
-    move = openssl.index('mv -T "$STAGED" "$DEST" || die')
-    assert claim < owned < move
-    assert 'mv "$STAGED"' not in openssl
-    # Python verifier: ownership only via the marker its own atomic os.mkdir writes
-    assert '[ -f "$WORK/created" ] && TARGET_CREATED=1' in shell
-    extract = python.split("def extract(", 1)[1]
-    assert extract.index("os.mkdir(dest") < extract.index('os.path.join(work, "created")')
-    assert shell.count("TARGET_CREATED=1") == 3
-
-
-@pytest.mark.skipif(not SH, reason="no POSIX sh")
-@pytest.mark.parametrize("owned", [True, False], ids=["owned", "not-owned"])
-def test_sh_cleanup_removes_work_even_when_removing_the_tree_fails(owned: bool,
-                                                                   tmp_path: Path) -> None:
-    """(b) Under `set -e`, a failing `rm -rf "$EXTRACTED"` must not abort cleanup before
-    $WORK is deleted; a tree this run does not own is never touched."""
-    assert SH
-    extracted, work = tmp_path / "install" / TOP, tmp_path / "work"
-    (extracted / "f").parent.mkdir(parents=True)
-    (extracted / "f").write_text("x")
-    (work / "stage").mkdir(parents=True)
-    script = (
-        "set -eu\n"
-        + SH_TEXT[SH_TEXT.index("EXTRACTED= TARGET_CREATED="):].split("\n", 1)[0] + "\n"
-        + _sh_function("cleanup")
-        # rm of the tree fails (e.g. EBUSY/EPERM); every other rm works
-        + 'rm() { case "$*" in *"$EXTRACTED"*) echo "rm failed" >&2; return 1 ;; esac; command rm "$@"; }\n'
-        + f"EXTRACTED='{_msys(extracted)}' WORK='{_msys(work)}'\n"
-        + ("TARGET_CREATED=1\n" if owned else "")
-        + "trap cleanup EXIT\nexit 3\n")
-    (tmp_path / "t.sh").write_text(script, encoding="utf-8", newline="\n")
-    result = subprocess.run([SH, _msys(tmp_path / "t.sh")],  # nosec B603 - fixed argv
-                            check=False, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 3, result.stderr
-    assert not work.exists(), "cleanup aborted before removing $WORK"
-    assert (extracted / "f").exists()          # rm failed (owned) / never attempted
-    assert ("rm failed" in result.stderr) == owned
-    assert "FAILED (nothing installed)" in result.stderr
-
-
-def test_sh_cleanup_never_lets_a_failed_rm_abort_it() -> None:
-    cleanup = _sh_function("cleanup")
-    removals = [line.strip() for line in cleanup.splitlines() if "rm -rf" in line]
-    assert removals and all(line.endswith(("|| true", "|| true; fi"))
-                            for line in removals), removals
-    assert '[ "$TARGET_CREATED" = 1 ]' in cleanup
-
-
-MULTI_DOC_SBOMS = {
-    "two-documents": CYCLONEDX + b"\n" + CYCLONEDX,
-    "trailing-garbage": CYCLONEDX + b"\n{",
-    "trailing-bracket": CYCLONEDX + b" ]",
-}
-
-
-@pytest.mark.parametrize("case", sorted(MULTI_DOC_SBOMS))
-@pytest.mark.parametrize(("kind", "verifier", "json_tool"), SBOM_GATES)
-def test_installer_rejects_concatenated_or_trailing_json_in_a_signed_sbom(
-        kind: str, verifier: str, json_tool: str, case: str, tmp_path: Path) -> None:
-    """(c) Finding 3: a valid first document followed by more JSON (or garbage) fails."""
-    release = Release(tmp_path)
-    archive = _signed_with_sbom_bytes(release, MULTI_DOC_SBOMS[case])
-    result, log, target = _run_installer(kind, verifier, release, archive,
-                                         extra_env={"PV_AIRGAP_JSON": json_tool})
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "signature OK" in output and "not CycloneDX JSON" in output, output
-    assert not log.exists()
-    assert not (target / TOP).exists()
-
-
-def test_sh_jq_sbom_gate_slurps_and_checks_exit_status_and_output() -> None:
-    """(c) Static: slurp mode, single-document filter, exit status AND output."""
-    body = _sh_function("check_sboms")
-    assert '"length == 1 and (.[0] | ($JQ_CYCLONEDX))" > "$WORK/cdx.jq"' in body
-    assert ('jq_out=$(jq -e -s -f "$WORK/cdx.jq" "$1/$rel" 2>/dev/null) '
-            '&& [ "$jq_out" = true ]') in body
-    assert 'jq -e "$JQ_CYCLONEDX"' not in body
-
-
-@pytest.mark.skipif(not shutil.which("jq"), reason="jq not installed")
-@pytest.mark.parametrize(("data", "ok"), [
-    (CYCLONEDX, True), *[(v, False) for v in MULTI_DOC_SBOMS.values()]])
-def test_jq_cyclonedx_filter_accepts_exactly_one_valid_document(data: bytes, ok: bool,
-                                                                tmp_path: Path) -> None:
-    jq = shutil.which("jq")
-    assert jq
-    flt = SH_TEXT.split("JQ_CYCLONEDX='", 1)[1].split("'\n", 1)[0]
-    (tmp_path / "cdx.jq").write_text(f"length == 1 and (.[0] | ({flt}))\n", encoding="utf-8")
-    (tmp_path / "sbom.json").write_bytes(data)
-    result = subprocess.run([jq, "-e", "-s", "-f", str(tmp_path / "cdx.jq"),  # nosec B603
-                             str(tmp_path / "sbom.json")],
-                            check=False, capture_output=True, text=True, timeout=60)
-    assert (result.returncode == 0 and result.stdout.strip() == "true") == ok
-
-
-def test_ps1_installer_streams_before_the_signature_and_gates_sboms_after_it() -> None:
-    """(d) Finding 4: no pre-signature SBOM buffering or size cap; every required SBOM
-    is hash-checked and parsed after the signature and extraction, before first use."""
-    code = "\n".join(line for line in PS1_TEXT.split("#>", 1)[1].splitlines()
-                     if not line.lstrip().startswith("#"))
-    for gone in ("$SbomBytes", "SbomMaxBytes", "$SbomMember"):
-        assert gone not in code, gone
-    # the only in-memory member buffer is the manifest/signature (needed to verify it)
-    first_pass = code.split("TarReader]::new($ArchiveStream, $true)")[1]
-    assert first_pass.count("[IO.MemoryStream]::new(); $data.CopyTo($buffer)") == 1
-    assert "$rel -in @($ManifestName, $SigName)" in first_pass.split("CopyTo($buffer)")[0]
-    signature = code.index("Confirm-Signature $VerifiedManifest $VerifiedSig")
-    extract = code.index("[IO.FileMode]::CreateNew")
-    gate = code.index("$problem = Get-CycloneDxProblem $sbomBytes")
-    rehash = code.index("if ($sbomHash -cne $Policy.Listed[$rel].Hash)")
-    first_use = code.index("docker load")
-    assert signature < extract < rehash < gate < first_use
-    assert "foreach ($rel in $Policy.Sboms)" in code[extract:gate]
-    final = code.split("} finally {")[-1]
-    assert "$script:CreatedInstallDir" in final and "-not $script:Completed" in final
-
-
-@pytest.mark.skipif(PWSH is None, reason="no pwsh")
-def test_ps1_installer_never_parses_an_sbom_before_the_signature_holds(tmp_path: Path) -> None:
-    """(d) An invalid SBOM in a bundle signed by an UNTRUSTED key is refused for its
-    signature - it is never parsed - and nothing (not even InstallDir) is left behind."""
-    release = Release(tmp_path)
-    other_root = tmp_path / "other"
-    other_root.mkdir()
-    archive = _signed_with_sbom_bytes(release, b"\xff not json", signer=Release(other_root))
-    result, log, target = _run_installer("ps1", "python", release, archive)
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "INVALID" in output and "CycloneDX" not in output, output
-    assert not log.exists() and not target.exists()
-
-
-@pytest.mark.skipif(PWSH is None, reason="no pwsh")
-def test_ps1_installer_post_signature_sbom_failure_removes_the_created_install_dir(
-        tmp_path: Path) -> None:
-    """(d) A signed bundle with an invalid SBOM fails after extraction; the tree and
-    the install directory this run created are both removed (finally)."""
-    release = Release(tmp_path)
-    archive = _signed_with_sbom_bytes(release, CYCLONEDX + b"\n" + CYCLONEDX)
-    result, log, target = _run_installer("ps1", "python", release, archive)
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "signature OK" in output and "not CycloneDX JSON" in output, output
-    assert not log.exists() and not target.exists()

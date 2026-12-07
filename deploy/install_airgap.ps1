@@ -25,9 +25,10 @@
        petrovault-airgap-<version>, regular files and directories only, no duplicates,
        exactly the listed files); the SHA-256 and size of every member.
     3. Extraction from the same stream into an empty directory (exclusive creates).
+       The SBOMs are buffered in memory in this pass and must pass the strict,
+       per-specVersion CycloneDX schema gate before the install directory is touched.
     4. POST-EXTRACTION, before any use: every file's SHA-256 on disk again, no unlisted or
-       missing files, no reparse points, SBOMs pass the strict CycloneDX schema gate,
-       images.lock.json pins exactly the signed images.
+       missing files, no reparse points, images.lock.json pins exactly the signed images.
     5. docker load -> every pinned digest resolves -> .env + local secrets -> no ambient
        *_IMAGE/_REPO/_DIGEST override differs from the signed release.env ->
        `docker compose config --images` equals the signed image set exactly ->
@@ -72,10 +73,20 @@ $ManifestName = "release-manifest.json"
 $SigName = "release-manifest.json.sig"
 $DigestRef = '^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?[a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$'
 $Segment = '^[A-Za-z0-9._-]+$'
+# Component types are allowed per specVersion (a 1.6-only type in a 1.4 BOM is rejected).
+$CdxTypes14 = @("application", "framework", "library", "container", "operating-system",
+    "device", "firmware", "file")
+$CdxTypes15 = $CdxTypes14 + @("platform", "device-driver", "machine-learning-model", "data")
+$CdxTypes16 = $CdxTypes15 + @("cryptographic-asset")
+$CycloneDxComponentTypes = [Collections.Generic.Dictionary[string, string[]]]::new([StringComparer]::Ordinal)
+$CycloneDxComponentTypes["1.4"] = $CdxTypes14
+$CycloneDxComponentTypes["1.5"] = $CdxTypes15
+$CycloneDxComponentTypes["1.6"] = $CdxTypes16
+$CycloneDxComponentTypes["1.7"] = $CdxTypes16
 $CycloneDxSpecVersions = @("1.4", "1.5", "1.6", "1.7")
-$CycloneDxComponentTypes = @("application", "framework", "library", "container", "platform",
-    "operating-system", "device", "device-driver", "firmware", "file", "machine-learning-model",
-    "data", "cryptographic-asset")
+# SBOMs are buffered in memory during the verification pass (validated before extraction).
+$SbomMember = '^sbom/sbom_[A-Za-z0-9._-]+\.json$'
+$SbomMaxBytes = 64MB
 $script:Extracted = $null
 $script:Work = $null
 $script:Completed = $false
@@ -128,9 +139,11 @@ function Get-CycloneDxProblem([byte[]]$Bytes) {
         if (-not $root.TryGetProperty("bomFormat", [ref]$p) -or $p.ValueKind -ne $Kind::String -or
             $p.GetString() -cne "CycloneDX") { return "bomFormat is not CycloneDX" }
         if (-not $root.TryGetProperty("specVersion", [ref]$p) -or $p.ValueKind -ne $Kind::String -or
-            $p.GetString() -cnotin $CycloneDxSpecVersions) {
+            -not $CycloneDxComponentTypes.ContainsKey($p.GetString())) {
             return "specVersion is not one of $($CycloneDxSpecVersions -join ', ')"
         }
+        $spec = $p.GetString()
+        $allowed = $CycloneDxComponentTypes[$spec]
         $n = [long]0
         if (-not $root.TryGetProperty("version", [ref]$p) -or $p.ValueKind -ne $Kind::Number -or
             $p.GetRawText() -cnotmatch '^[0-9]+$' -or -not $p.TryGetInt64([ref]$n) -or $n -lt 1) {
@@ -148,7 +161,7 @@ function Get-CycloneDxProblem([byte[]]$Bytes) {
             if (-not $c.TryGetProperty("name", [ref]$f) -or $f.ValueKind -ne $Kind::String -or
                 $f.GetString().Length -eq 0) { return "a component has no name" }
             if (-not $c.TryGetProperty("type", [ref]$f) -or $f.ValueKind -ne $Kind::String -or
-                $f.GetString() -cnotin $CycloneDxComponentTypes) { return "a component has an invalid type" }
+                $f.GetString() -cnotin $allowed) { return "a component has an invalid type for specVersion $spec" }
         }
         return $null
     } finally { $docu.Dispose() }
@@ -261,6 +274,7 @@ try {
     $Members = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $ManifestBytes = $null; $SigBytes = $null
+    $SbomBytes = [Collections.Generic.Dictionary[string, byte[]]]::new([StringComparer]::Ordinal)
     $reader = [Formats.Tar.TarReader]::new($ArchiveStream, $true)
     try {
         while ($null -ne ($entry = $reader.GetNextEntry())) {
@@ -283,6 +297,12 @@ try {
                 if ($entry.Length -gt 64MB) { throw "release manifest has an unexpected size" }
                 $buffer = [IO.MemoryStream]::new(); $data.CopyTo($buffer)
                 if ($rel -eq $ManifestName) { $ManifestBytes = $buffer.ToArray() } else { $SigBytes = $buffer.ToArray() }
+            } elseif ($rel -cmatch $SbomMember) {
+                # kept in memory: hashed now, schema-checked before anything is written
+                if ($entry.Length -gt $SbomMaxBytes) { throw "SBOM has an unexpected size: $rel" }
+                $buffer = [IO.MemoryStream]::new()
+                $Members[$rel] = Get-StreamHash $data $buffer
+                $SbomBytes[$rel] = $buffer.ToArray()
             } else {
                 $Members[$rel] = Get-StreamHash $data   # compared only once the signature holds
             }
@@ -307,7 +327,15 @@ try {
         $want = $Policy.Listed[$rel]; $got = $Members[$rel]
         if ($got.Hash -cne $want.Hash -or $got.Bytes -ne $want.Bytes) { throw "hash mismatch (in archive): $rel" }
     }
-    Write-Host "archive OK before extraction: $($Policy.Listed.Count) files hash-verified"
+    # Strict CycloneDX gate over the in-memory (hash-verified) SBOM bytes, BEFORE the
+    # install directory is created or written to.
+    foreach ($rel in $Policy.Sboms) {
+        if (-not $SbomBytes.ContainsKey($rel)) { throw "required SBOM missing from archive: $rel" }
+        $problem = Get-CycloneDxProblem $SbomBytes[$rel]
+        if ($problem) { throw "SBOM is not CycloneDX JSON ($problem): $rel" }
+    }
+    $SbomBytes.Clear()
+    Write-Host "archive OK before extraction: $($Policy.Listed.Count) files hash-verified, $($Policy.Sboms.Count) SBOMs CycloneDX-valid"
 
     # ---------------- 3. extract from the SAME locked stream into a clean directory
     if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -Force -LiteralPath $InstallDir | Select-Object -First 1)) {
@@ -373,17 +401,15 @@ try {
         try { $got = Get-StreamHash $fs } finally { $fs.Dispose() }
         if ($got.Hash -cne $Policy.Listed[$rel].Hash) { throw "hash mismatch (on disk): $rel" }
     }
-    foreach ($rel in $Policy.Sboms) {
-        $problem = Get-CycloneDxProblem ([IO.File]::ReadAllBytes((Join-Path $Bundle $rel)))
-        if ($problem) { throw "SBOM is not CycloneDX JSON ($problem): $rel" }
-    }
+    # (SBOMs were schema-checked in memory before extraction; the hashes above prove the
+    # files on disk are those same bytes.)
     $Lock = Get-Content -Raw -LiteralPath (Join-Path $Bundle "images.lock.json") | ConvertFrom-Json
     $SignedImages = [string[]]@($Policy.Images | Sort-Object -Unique -CaseSensitive)
     $lockImages = [string[]]@($Lock.images | Sort-Object -Unique -CaseSensitive)
     if (($lockImages -join "|") -cne ($SignedImages -join "|")) {
         throw "images.lock.json does not pin exactly the signed images"
     }
-    Write-Host "bundle OK after extraction: $($present.Count) files hash-verified, $($Policy.Sboms.Count) SBOMs CycloneDX-valid"
+    Write-Host "bundle OK after extraction: $($present.Count) files hash-verified"
 
     # ------------------------ 5. load images and confirm every pinned digest resolves
     # (any failure from here on still removes the extracted tree: see finally)
@@ -410,7 +436,14 @@ try {
     Set-Content -LiteralPath $EnvFile -Value $EnvText -Encoding utf8NoBOM -NoNewline
 
     if (-not (Test-Path -LiteralPath (Join-Path $Bundle "secrets/db_api_dsn"))) {
-        $ApiImage = $Lock.services.api
+        # Fail closed (as install_airgap.sh): never hand docker an empty or unsigned reference.
+        $ApiImage = $null
+        if ($Lock.PSObject.Properties["services"] -and $Lock.services -and
+            $Lock.services.PSObject.Properties["api"]) { $ApiImage = $Lock.services.api }
+        if ($ApiImage -isnot [string] -or [string]::IsNullOrWhiteSpace($ApiImage)) {
+            throw "api image not found in images.lock.json"
+        }
+        if ($ApiImage -cnotin $SignedImages) { throw "api image is not a signed release image: $ApiImage" }
         docker run --rm --network none -v "${Bundle}:/work" -w /work --entrypoint python $ApiImage scripts/init_secrets.py --out /work
         Assert-LastExit "generate local PKI and secrets"
     }

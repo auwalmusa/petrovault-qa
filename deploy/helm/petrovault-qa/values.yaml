@@ -74,7 +74,11 @@ migrations:
   # past it: re-deploy it with enabled=true and `image` = the image you are about to
   # upgrade to (it carries the downgrade scripts). The Job reads the target head from
   # migrations.image and downgrades with rollbackHook.image; it refuses (and the
-  # rollback aborts, unchanged) if either revision is unknown.
+  # rollback aborts, unchanged) if either revision is unknown or the database is behind
+  # the target. REQUIRED when rolling back with it armed: first scale the api, worker and
+  # scheduler Deployments to 0 replicas (no newer pod may run against a downgrading
+  # schema), then `helm rollback ... --wait --timeout 20m` - the timeout must exceed
+  # activeDeadlineSeconds below (900 s), or Helm gives up mid-downgrade.
   rollbackHook:
     enabled: false
     image:

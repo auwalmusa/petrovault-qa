@@ -79,7 +79,7 @@ def downgrade_to_target(engine: Engine, target: str) -> str:
     ``target`` is the Alembic head of the image being rolled back to. This image must
     contain the database's current revision (its downgrade scripts). Returns
     ``"at-target"`` (nothing to do), ``"behind"`` (the database is older than the target:
-    nothing is downgraded; the start-up gate keeps pods out until it matches) or
+    nothing is changed, and :func:`main` exits non-zero so the rollback aborts) or
     ``"downgraded"``. Raises :class:`RollbackRefused` when either revision is unknown to
     this image, so an unsafe rollback fails closed before Helm changes anything.
     """
@@ -225,6 +225,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, UnicodeDecodeError, RollbackRefused) as exc:
             message = str(exc) if isinstance(exc, RollbackRefused) else "target head unreadable"
             print(f"rollback hook: REFUSED - {message}", file=sys.stderr)
+            return 2
+        if outcome == "behind":
+            # Never upgrades, and the rolled-back pods could never pass the start-up gate:
+            # fail the hook so Helm aborts the rollback before any workload changes.
+            print(f"rollback hook: REFUSED - database is behind the target revision "
+                  f"(target {target}); nothing was changed", file=sys.stderr)
             return 2
         print(f"rollback hook: {outcome} (target {target})")
         return 0

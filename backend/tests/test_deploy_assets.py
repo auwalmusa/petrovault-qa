@@ -1009,11 +1009,18 @@ def test_seal_refuses_sboms_that_break_the_cyclonedx_schema(bad: str, tmp_path: 
     assert not (stage / "release-manifest.json.sig").exists()
 
 
-def test_seal_accepts_every_cyclonedx_spec_version_and_component_type(tmp_path: Path) -> None:
-    types = ["application", "framework", "library", "container", "platform",
-             "operating-system", "device", "device-driver", "firmware", "file",
-             "machine-learning-model", "data", "cryptographic-asset"]
-    for spec in ("1.4", "1.5", "1.6", "1.7"):
+# CycloneDX component types per specVersion (1.4 < 1.5 < 1.6 = 1.7).
+CDX_TYPES_14 = ["application", "framework", "library", "container", "operating-system",
+                "device", "firmware", "file"]
+CDX_TYPES_15 = CDX_TYPES_14 + ["platform", "device-driver", "machine-learning-model", "data"]
+CDX_TYPES_16 = CDX_TYPES_15 + ["cryptographic-asset"]
+CDX_TYPES = {"1.4": CDX_TYPES_14, "1.5": CDX_TYPES_15, "1.6": CDX_TYPES_16,
+             "1.7": CDX_TYPES_16}
+
+
+def test_seal_accepts_every_cyclonedx_spec_version_and_its_component_types(
+        tmp_path: Path) -> None:
+    for spec, types in CDX_TYPES.items():
         (tmp_path / spec).mkdir()
         release = Release(tmp_path / spec)
         stage = release.stage()
@@ -1021,6 +1028,34 @@ def test_seal_accepts_every_cyclonedx_spec_version_and_component_type(tmp_path: 
                "components": [{"type": t, "name": t} for t in types]}
         (stage / API_SBOM).write_text(json.dumps(doc), encoding="utf-8")
         release.seal(stage)
+
+
+# A type introduced by a LATER specVersion than the document declares.
+NEWER_TYPE_SBOMS = {
+    "1.4-cryptographic-asset": ("1.4", "cryptographic-asset"),
+    "1.4-platform": ("1.4", "platform"),
+    "1.4-machine-learning-model": ("1.4", "machine-learning-model"),
+    "1.5-cryptographic-asset": ("1.5", "cryptographic-asset"),
+}
+
+
+def _sbom_with(spec: str, component_type: str) -> dict[str, Any]:
+    return {**CYCLONEDX_DOC, "specVersion": spec,
+            "components": [{"type": component_type, "name": "x"}]}
+
+
+@pytest.mark.parametrize("case", sorted(NEWER_TYPE_SBOMS))
+def test_seal_rejects_a_component_type_newer_than_the_spec_version(
+        case: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    stage = release.stage()
+    (stage / API_SBOM).write_text(json.dumps(_sbom_with(*NEWER_TYPE_SBOMS[case])),
+                                  encoding="utf-8")
+    result = _helper("seal", "--bundle", stage, "--key", release.key_pem,
+                     "--version", BUNDLE_VERSION, "--sbom-tool", "test")
+    assert result.returncode != 0, result.stdout
+    assert "invalid type for specVersion" in result.stderr, result.stderr
+    assert not (stage / "release-manifest.json.sig").exists()
 
 
 def _signed_with_bad_sbom(release: Release, doc: object) -> Path:
@@ -1107,6 +1142,183 @@ def test_cyclonedx_rules_are_identical_in_exporter_and_installers() -> None:
                    '.name | type == "string" and length > 0'):
         assert clause in jq, clause
     assert 'grep -Eq \'"bomFormat"' not in sh, "substring-only SBOM check is back"
+
+
+# ------------------------------- Codex audit of 83426a1: regression tests (T-20 r3)
+
+
+def _load_module(name: str, path: Path) -> Any:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _bundle_module() -> Any:
+    return _load_module("airgap_bundle_under_test", HELPER)
+
+
+def _sh_embedded_module(tmp_path: Path) -> dict[str, Any]:
+    """Namespace of install_airgap.sh's embedded verifier (definitions only)."""
+    _, python = _shell_part((DEPLOY / "install_airgap.sh").read_text(encoding="utf-8"))
+    definitions = tmp_path / "embedded_verify.py"
+    definitions.write_text(python.split('\nif sys.argv[1] == "install":', 1)[0],
+                           encoding="utf-8")
+    return vars(_load_module("embedded_verify_under_test", definitions))
+
+
+def test_cyclonedx_type_map_is_per_spec_version_everywhere(tmp_path: Path) -> None:
+    """(b) The exporter and the embedded sh verifier use the SAME per-version map."""
+    helper = _bundle_module()
+    assert {k: list(v) for k, v in helper.CYCLONEDX_COMPONENT_TYPES.items()} == CDX_TYPES
+    embedded = _sh_embedded_module(tmp_path)
+    assert {k: list(v) for k, v in embedded["COMPONENT_TYPES"].items()} == CDX_TYPES
+    for case, (spec, ctype) in NEWER_TYPE_SBOMS.items():
+        doc = _sbom_with(spec, ctype)
+        assert "invalid type" in (helper.cyclonedx_doc_problem(doc) or ""), case
+        assert "invalid type" in (embedded["cyclonedx_problem"](json.dumps(doc)) or ""), case
+    assert helper.cyclonedx_doc_problem(_sbom_with("1.6", "cryptographic-asset")) is None
+    assert embedded["cyclonedx_problem"](json.dumps(_sbom_with("1.7", "data"))) is None
+    # .ps1 and jq carry the same table: 1.4 never lists a 1.5/1.6 type
+    ps1 = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
+    types14 = re.search(r"\$CdxTypes14 = @\(([^)]*)\)", ps1)
+    assert types14 and sorted(re.findall(r'"([a-z-]+)"', types14.group(1))) == \
+        sorted(CDX_TYPES_14)
+    assert '$CdxTypes16 = $CdxTypes15 + @("cryptographic-asset")' in ps1
+    jq = (DEPLOY / "install_airgap.sh").read_text(encoding="utf-8") \
+        .split("JQ_CYCLONEDX='", 1)[1].split("'\n", 1)[0]
+    jq14 = re.search(r'"1\.4": \[([^\]]*)\]', jq)
+    assert jq14 and sorted(re.findall(r'"([a-z-]+)"', jq14.group(1))) == sorted(CDX_TYPES_14)
+    assert "$types[.specVersion] as $allowed" in jq
+
+
+@pytest.mark.parametrize("case", ["1.4-cryptographic-asset", "1.5-cryptographic-asset"])
+@pytest.mark.parametrize(("kind", "verifier", "json_tool"), SBOM_GATES)
+def test_installer_rejects_a_signed_sbom_with_a_type_newer_than_its_spec_version(
+        kind: str, verifier: str, json_tool: str, case: str, tmp_path: Path) -> None:
+    """(b) A 1.4 BOM declaring 1.6's `cryptographic-asset` is refused by every installer
+    path, before the tree reaches the install directory."""
+    release = Release(tmp_path)
+    archive = _signed_with_bad_sbom(release, _sbom_with(*NEWER_TYPE_SBOMS[case]))
+    result, log, target = _run_installer(kind, verifier, release, archive,
+                                         extra_env={"PV_AIRGAP_JSON": json_tool})
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "signature OK" in output and "not CycloneDX JSON" in output, output
+    assert not log.exists(), "docker was invoked for a bundle with an invalid SBOM"
+    assert not (target / TOP).exists()
+    if kind == "ps1":   # in memory: the install directory was never created
+        assert not target.exists(), "ps1 wrote to the install directory before the SBOM gate"
+
+
+@pytest.mark.skipif(not (SH and shutil.which("openssl")), reason="no sh/openssl")
+@pytest.mark.parametrize("extra", ["empty-dir", "nested-empty-dir"])
+def test_openssl_installer_rejects_unlisted_paths_in_staging(extra: str,
+                                                             tmp_path: Path) -> None:
+    """(a) A signed bundle whose archive smuggles an extra (empty) directory - invisible
+    to the file-only manifest comparison - is rejected in staging; neither the target nor
+    the staging/work directory survives."""
+    release = Release(tmp_path)
+    archive = release.sealed_archive()
+    names = {"empty-dir": [f"{TOP}/extra"],
+             "nested-empty-dir": [f"{TOP}/sbom/nested", f"{TOP}/sbom/nested/deeper"]}[extra]
+    with tarfile.open(archive, "a") as tar:
+        for name in names:
+            info = tarfile.TarInfo(name)
+            info.type, info.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(info)
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    result, log, target = _run_installer("sh", "openssl", release, archive,
+                                         extra_env={"TMPDIR": _msys(tmpdir)})
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "before extraction" in output, output     # passed every pre-extraction check
+    assert "unexpected or missing paths in staging" in output, output
+    assert not log.exists(), "docker was invoked for an unverified bundle"
+    assert not (target / TOP).exists(), "the staged tree reached the install directory"
+    assert list(tmpdir.iterdir()) == [], "staging/work directory was left behind"
+
+
+@pytest.mark.skipif(not (SH and shutil.which("openssl")), reason="no sh/openssl")
+def test_openssl_installer_stages_then_moves_and_leaves_no_staging(tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    result, _, target = _run_installer("sh", "openssl", release, release.sealed_archive(),
+                                       extra_env={"TMPDIR": _msys(tmpdir)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / TOP / ".env").is_file()
+    assert sorted(p.name for p in target.iterdir()) == [TOP]
+    assert list(tmpdir.iterdir()) == []
+
+
+def test_openssl_installer_verifies_everything_in_staging_before_the_move() -> None:
+    """(a) Static order: extract into $WORK/stage (never into $TARGET), then the tree
+    allowlist, re-hash, SBOM gate and lock check on the staged tree, then mv."""
+    shell, _ = _shell_part((DEPLOY / "install_airgap.sh").read_text(encoding="utf-8"))
+    openssl = shell.split('exec 3< "$ARCHIVE"', 1)[1]
+    assert "STAGE=$WORK/stage" in openssl
+    assert '-C "$TARGET"' not in openssl, "the OpenSSL path extracts into the target"
+    steps = ['tar -xf "$A" -C "$STAGE"', 'find "$STAGE" -mindepth 1 ! -type f ! -type d',
+             'cmp -s "$WORK/expected-tree" "$WORK/staged-tree"',
+             'sha256sum --quiet --strict -c "$WORK/listed"', 'check_sboms "$STAGED"',
+             'lf "$STAGED/images.lock.json"', 'mv "$STAGED" "$EXTRACTED"']
+    positions = [openssl.index(step) for step in steps]
+    assert positions == sorted(positions), steps
+    # $EXTRACTED (removed by cleanup) is only set once the target path is known to be free
+    move = openssl[openssl.index('[ ! -e "$TARGET/$TOP" ]'):]
+    assert move.index('EXTRACTED="$TARGET/$TOP"') < move.index('mv "$STAGED"')
+    cleanup = shell.split("cleanup() {", 1)[1].split("\n}", 1)[0]
+    assert 'rm -rf "$WORK"' in cleanup   # staging lives under $WORK
+
+
+def _lock_with_api(api: str | None) -> Callable[[Path], None]:
+    def tamper(stage: Path) -> None:
+        services = {k: v for k, v in TEST_IMAGES.items() if k != "api"}
+        if api is not None:
+            services["api"] = api
+        (stage / "images.lock.json").write_text(
+            json.dumps({"version": BUNDLE_VERSION, "images": list(TEST_IMAGES.values()),
+                        "services": services}), encoding="utf-8", newline="\n")
+    return tamper
+
+
+@pytest.mark.skipif(PWSH is None, reason="no pwsh")
+@pytest.mark.parametrize("api", [f"{API_REPO}@sha256:{OTHER_DIGEST}", None, ""],
+                         ids=["unsigned-digest", "missing", "empty"])
+def test_ps1_installer_requires_a_signed_api_image_before_docker_run(
+        api: str | None, tmp_path: Path) -> None:
+    """(c) services.api is checked against the signed image set before `docker run`
+    (images.lock.json `images` stays the signed set, so only this check can stop it)."""
+    release = Release(tmp_path)
+    stage = release.stage()
+    _lock_with_api(api)(stage)
+    release.seal(stage)              # validly signed, but services.api is not signed
+    result, log, target = _run_installer("ps1", "python", release, release.archive(stage))
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    expected = "api image is not a signed release image" if api else \
+        "api image not found in images.lock.json"
+    assert expected in output, output
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert any(c.startswith("load ") for c in calls)            # it got past verification
+    assert not any(c.startswith("run ") for c in calls), "docker run got an unsigned image"
+    assert not (target / TOP).exists()
+
+
+def test_ps1_installer_checks_api_membership_before_docker_run() -> None:
+    """(c) Static order, matching install_airgap.sh."""
+    text = (DEPLOY / "install_airgap.ps1").read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.split("#>", 1)[1].splitlines()
+                     if not line.lstrip().startswith("#"))
+    run = code.index("docker run")
+    member = code.index("if ($ApiImage -cnotin $SignedImages) { throw")
+    empty = code.index('throw "api image not found in images.lock.json"')
+    assert empty < member < run
+    assert code.index("$SignedImages = ") < member
 
 
 def _wheel(directory: Path, name: str, version: str,

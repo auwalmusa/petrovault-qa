@@ -150,19 +150,25 @@ def validate_manifest(manifest: object) -> list[str]:
 
 
 # Structural CycloneDX JSON gate, mirrored verbatim by both installers (Python, .NET, jq).
-CYCLONEDX_SPEC_VERSIONS = ("1.4", "1.5", "1.6", "1.7")
-CYCLONEDX_COMPONENT_TYPES = (
-    "application", "framework", "library", "container", "platform", "operating-system",
-    "device", "device-driver", "firmware", "file", "machine-learning-model", "data",
-    "cryptographic-asset")
+# Component types are allowed per specVersion: a type a version does not define (e.g.
+# 1.6's "cryptographic-asset" in a 1.4 BOM) is rejected.
+_CDX_TYPES_14 = ("application", "framework", "library", "container", "operating-system",
+                 "device", "firmware", "file")
+_CDX_TYPES_15 = _CDX_TYPES_14 + ("platform", "device-driver", "machine-learning-model", "data")
+_CDX_TYPES_16 = _CDX_TYPES_15 + ("cryptographic-asset",)
+CYCLONEDX_COMPONENT_TYPES: dict[str, tuple[str, ...]] = {
+    "1.4": _CDX_TYPES_14, "1.5": _CDX_TYPES_15, "1.6": _CDX_TYPES_16, "1.7": _CDX_TYPES_16}
+CYCLONEDX_SPEC_VERSIONS = tuple(CYCLONEDX_COMPONENT_TYPES)
 
 
 def cyclonedx_doc_problem(doc: object) -> str | None:
     """None if ``doc`` (parsed JSON) is structurally a CycloneDX BOM, else the reason."""
     if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX":
         return "bomFormat is not CycloneDX"
-    if doc.get("specVersion") not in CYCLONEDX_SPEC_VERSIONS:
+    spec = doc.get("specVersion")
+    if not isinstance(spec, str) or spec not in CYCLONEDX_COMPONENT_TYPES:
         return "specVersion is not one of " + ", ".join(CYCLONEDX_SPEC_VERSIONS)
+    allowed = CYCLONEDX_COMPONENT_TYPES[spec]
     version = doc.get("version")
     if type(version) is not int or version < 1:  # bool is an int subclass: excluded
         return "version is not an integer >= 1"
@@ -177,8 +183,8 @@ def cyclonedx_doc_problem(doc: object) -> str | None:
         name = component.get("name")
         if not isinstance(name, str) or not name:
             return "a component has no name"
-        if component.get("type") not in CYCLONEDX_COMPONENT_TYPES:
-            return "a component has an invalid type"
+        if component.get("type") not in allowed:
+            return "a component has an invalid type for specVersion " + spec
     return None
 
 

@@ -24,18 +24,23 @@
 #      member list (one top directory petrovault-airgap-<version>, regular files and
 #      directories only, no duplicates, exactly the listed files); the SHA-256 and size
 #      of every member, streamed out of the archive
-#   3. extraction from the same open handle into an empty directory
+#   3. extraction from the same open handle into an empty directory (OpenSSL verifier:
+#      a private staging directory $WORK/stage, moved into INSTALL_DIR only after step 4)
 #   4. POST-EXTRACTION, before any use: the SHA-256 of every file on disk again, no
 #      unlisted/missing files, no symlinks or special files, SBOMs pass the strict
-#      CycloneDX schema gate, images.lock.json pins exactly the signed images
+#      CycloneDX schema gate, images.lock.json pins exactly the signed images. The
+#      OpenSSL path also requires every path under staging (files and directories) to
+#      be a signed member or one of its parent directories. Staging lives under $TMPDIR
+#      (default /tmp), which therefore needs room for the whole bundle.
 #   5. docker load -> every pinned digest resolves -> .env + local secrets -> no
 #      ambient *_IMAGE/_REPO/_DIGEST override differs from the signed release.env ->
 #      `docker compose config --images` equals the signed image set exactly ->
 #      docker compose up -d --no-build --pull never
 #
 # CLEANUP (SPEC 6.5): an EXIT trap deletes the extracted tree on ANY failure - before or
-# after verification, including docker load / Compose errors or an interrupt. The tree is
-# kept only when the install completes.
+# after verification, including docker load / Compose errors or an interrupt - and the
+# private work/staging directory on every exit. The tree is kept only when the install
+# completes.
 #
 # Verifier: python3 with `cryptography` (embedded script) or, without it, OpenSSL >= 3.0
 # + GNU tar + sha256sum + (jq or python3) for the SBOM schema gate. Force one with
@@ -116,10 +121,12 @@ DIGEST = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?[a-z0-9._/-]*(:[A-Za-z0-9.
 VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$")
 HEX = re.compile(r"^[0-9a-f]{64}$")
 SEG = re.compile(r"^[A-Za-z0-9._-]+$")
-SPEC_VERSIONS = ("1.4", "1.5", "1.6", "1.7")
-COMPONENT_TYPES = ("application", "framework", "library", "container", "platform",
-                   "operating-system", "device", "device-driver", "firmware", "file",
-                   "machine-learning-model", "data", "cryptographic-asset")
+_TYPES_14 = ("application", "framework", "library", "container", "operating-system",
+             "device", "firmware", "file")
+_TYPES_15 = _TYPES_14 + ("platform", "device-driver", "machine-learning-model", "data")
+_TYPES_16 = _TYPES_15 + ("cryptographic-asset",)
+COMPONENT_TYPES = {"1.4": _TYPES_14, "1.5": _TYPES_15, "1.6": _TYPES_16, "1.7": _TYPES_16}
+SPEC_VERSIONS = tuple(COMPONENT_TYPES)
 EXTRACTED = []   # the tree this process created; removed by fail()
 
 
@@ -161,8 +168,8 @@ def cyclonedx_problem(raw):
             return "a component is not an object"
         if not isinstance(c.get("name"), str) or not c["name"]:
             return "a component has no name"
-        if c.get("type") not in COMPONENT_TYPES:
-            return "a component has an invalid type"
+        if c.get("type") not in COMPONENT_TYPES[doc["specVersion"]]:
+            return "a component has an invalid type for specVersion " + doc["specVersion"]
     return None
 
 
@@ -403,17 +410,26 @@ else:
 PY
 
 # The same strict gate for jq (OpenSSL path): exit 0 only for a valid CycloneDX BOM.
-JQ_CYCLONEDX='type == "object"
+# Component types are allowed per specVersion (1.4 < 1.5 < 1.6 = 1.7).
+JQ_CYCLONEDX='{"1.4": ["application","framework","library","container","operating-system",
+           "device","firmware","file"],
+   "1.5": ["application","framework","library","container","operating-system",
+           "device","firmware","file","platform","device-driver","machine-learning-model","data"],
+   "1.6": ["application","framework","library","container","operating-system",
+           "device","firmware","file","platform","device-driver","machine-learning-model","data",
+           "cryptographic-asset"],
+   "1.7": ["application","framework","library","container","operating-system",
+           "device","firmware","file","platform","device-driver","machine-learning-model","data",
+           "cryptographic-asset"]} as $types
+  | type == "object"
   and .bomFormat == "CycloneDX"
-  and (.specVersion | type == "string" and (. as $v | ["1.4","1.5","1.6","1.7"] | index($v)) != null)
+  and (.specVersion | type == "string" and (. as $v | $types | has($v)))
   and (.version | type == "number" and . >= 1 and (tostring | test("^[0-9]+$")))
   and (.metadata | type == "object")
-  and (.components | type == "array" and all(.[];
+  and ($types[.specVersion] as $allowed | .components | type == "array" and all(.[];
         type == "object"
         and (.name | type == "string" and length > 0)
-        and (.type | type == "string" and (. as $t | ["application","framework","library",
-             "container","platform","operating-system","device","device-driver","firmware",
-             "file","machine-learning-model","data","cryptographic-asset"] | index($t)) != null)))'
+        and (.type | type == "string" and (. as $t | $allowed | index($t)) != null)))'
 
 check_sboms() {   # $1 = bundle; files listed in $WORK/sboms (already hash-verified)
     if [ "$JSON_TOOL" = jq ]; then
@@ -517,23 +533,40 @@ else
     sort -k2 "$WORK/listed" | cmp -s - "$WORK/streamed.sorted" || die "hash mismatch (in archive)"
     echo "archive OK before extraction: $(wc -l < "$WORK/listed") files hash-verified"
 
-    # 3. extract from the SAME open file (fd 3) into the empty directory
-    EXTRACTED="$TARGET/$TOP"
-    tar -xf "$A" -C "$TARGET" --no-same-owner || die "extraction failed"
+    # 3. extract from the SAME open file (fd 3) into a clean, private staging directory
+    #    ($WORK is mode 0700 and removed by cleanup on every exit); $TARGET is untouched
+    #    until the staged tree has passed every check below.
+    STAGE=$WORK/stage
+    mkdir "$STAGE" || die "could not create the staging directory"
+    tar -xf "$A" -C "$STAGE" --no-same-owner || die "extraction failed"
     exec 3<&-
-    BUNDLE=$(cd "$EXTRACTED" && pwd)
+    STAGED=$STAGE/$TOP
 
-    # 4. post-extraction: every extracted file against the signed manifest, byte for byte
-    cmp -s "$WORK/manifest" "$BUNDLE/release-manifest.json" || die "extracted manifest differs from the verified one"
-    cmp -s "$WORK/sig" "$BUNDLE/release-manifest.json.sig" || die "extracted signature differs from the verified one"
-    [ -z "$(find "$BUNDLE" ! -type f ! -type d)" ] || die "symlink or special file in extracted bundle"
-    (cd "$BUNDLE" && find . -type f | sed 's|^\./||' | sort) > "$WORK/present"
+    # 4. post-extraction, IN STAGING: the tree on disk must be exactly the signed member
+    #    list - every path anywhere under $STAGE (files AND directories) is allowlisted
+    #    from the manifest's file paths and their parent directories; nothing else.
+    [ -z "$(find "$STAGE" -mindepth 1 ! -type f ! -type d)" ] || die "symlink or special file in extracted bundle"
+    awk -v top="$TOP" -F/ '{ p = top; print p; for (i = 1; i <= NF; i++) { p = p "/" $i; print p } }' \
+        "$WORK/expected" | LC_ALL=C sort -u > "$WORK/expected-tree"
+    (cd "$STAGE" && find . -mindepth 1 | sed 's|^\./||') | LC_ALL=C sort > "$WORK/staged-tree"
+    cmp -s "$WORK/expected-tree" "$WORK/staged-tree" \
+        || die "extracted paths differ from the signed manifest (unexpected or missing paths in staging)"
+    (cd "$STAGED" && find . -type f | sed 's|^\./||' | sort) > "$WORK/present"
     cmp -s "$WORK/expected" "$WORK/present" || die "extracted files differ from the signed manifest"
-    (cd "$BUNDLE" && sha256sum --quiet --strict -c "$WORK/listed") >/dev/null 2>&1 || die "hash mismatch (on disk)"
-    check_sboms "$BUNDLE"
-    lf "$BUNDLE/images.lock.json" | grep -oE "\"[^\"]*@sha256:[0-9a-f]{64}\"" | tr -d '"' | sort -u > "$WORK/lock"
+    # re-hash every staged file, byte for byte
+    cmp -s "$WORK/manifest" "$STAGED/release-manifest.json" || die "extracted manifest differs from the verified one"
+    cmp -s "$WORK/sig" "$STAGED/release-manifest.json.sig" || die "extracted signature differs from the verified one"
+    (cd "$STAGED" && sha256sum --quiet --strict -c "$WORK/listed") >/dev/null 2>&1 || die "hash mismatch (on disk)"
+    check_sboms "$STAGED"
+    lf "$STAGED/images.lock.json" | grep -oE "\"[^\"]*@sha256:[0-9a-f]{64}\"" | tr -d '"' | sort -u > "$WORK/lock"
     sort -u "$WORK/images" | cmp -s - "$WORK/lock" || die "images.lock.json does not pin exactly the signed images"
     echo "bundle OK after extraction: $(wc -l < "$WORK/listed") files hash-verified, SBOMs CycloneDX-valid"
+
+    # 5. only the verified tree moves into the (empty) install directory
+    [ ! -e "$TARGET/$TOP" ] || die "install directory changed during verification: $TARGET/$TOP"
+    EXTRACTED="$TARGET/$TOP"   # from here on, cleanup removes a partial or failed move too
+    mv "$STAGED" "$EXTRACTED" || die "could not move the verified bundle into $TARGET"
+    BUNDLE=$(cd "$EXTRACTED" && pwd)
 fi
 
 # ------------------------- 5. load images, confirm every pinned digest resolves

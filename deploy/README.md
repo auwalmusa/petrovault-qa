@@ -164,7 +164,8 @@ revision you roll back to**, whose image does not contain the newer migrations' 
 scripts — so the Job takes the target head from that revision's image (`target-head`
 initContainer) and runs the downgrade with a newer image you name
 (`migrations.rollbackHook.image`, `python -m backend.app.db.migrate --downgrade-to-head-of`).
-It never upgrades, refuses a revision it does not know or a `base` target, and has
+It never upgrades, refuses (non-zero exit) a revision it does not know, a `base` target
+or a database that is behind the target revision, and has
 `backoffLimit: 0`: if it fails, Helm aborts the rollback before touching any workload.
 
 **A. Planned, automatic rollback ("arm" before upgrading).** With revision N running and
@@ -179,11 +180,26 @@ helm upgrade petrovault <chart-of-N> -n petrovault --reuse-values \
 # 3. the real upgrade (disable the hook in the new revision: it is for rolling back TO N+1)
 helm upgrade petrovault <new-chart> -n petrovault --reuse-values \
   --set migrations.rollbackHook.enabled=false --set api.image.digest=sha256:NEW ...   # -> N+2
-# 4. if it must be undone:
-helm rollback petrovault <N+1> -n petrovault --wait
+# 4. if it must be undone - REQUIRED order:
+#    a) stop every schema user FIRST, so no newer-revision pod runs while the schema is
+#       being downgraded under it
+kubectl -n petrovault scale deploy/petrovault-api deploy/petrovault-worker \
+  deploy/petrovault-scheduler --replicas=0
+kubectl -n petrovault wait --for=delete pod -l 'app.kubernetes.io/component in (api,worker,scheduler)' --timeout=5m
+#    b) roll back with --wait and a timeout ABOVE the hook's activeDeadlineSeconds (900 s):
+#       Helm's default 5m would abort mid-downgrade
+helm rollback petrovault <N+1> -n petrovault --wait --timeout 20m
 #    pre-rollback Job: NEW image downgrades the schema to N's head, then N's pods pass the gate
 kubectl -n petrovault logs job/petrovault-migrate-rollback   # "rollback hook: downgraded ..."
+#    c) Helm restores the replica counts of revision N+1. A Deployment whose manifest has
+#       no `replicas` (api with api.autoscaling.enabled) stays at 0: scale it back
+kubectl -n petrovault get deploy petrovault-api petrovault-worker petrovault-scheduler
+kubectl -n petrovault scale deploy/petrovault-api --replicas=<autoscaling.minReplicas>   # only if 0
 ```
+
+Never run step 4b without 4a, and never with a shorter `--timeout`: the pods of N+2 would
+keep serving against a schema that is being downgraded, and a Helm timeout during the
+hook leaves the release `failed` with the downgrade still running.
 
 **B. Manual recovery (hook not armed, or it refused).** The old pods are held in `Init`
 by `wait-for-bootstrap`; the database is still at the newer revision.

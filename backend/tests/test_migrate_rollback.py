@@ -81,14 +81,20 @@ def test_cli_downgrade_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     assert migrate.current_revision(engine) == HEAD                       # untouched
 
 
-def test_cli_downgrade_mode_never_upgrades(tmp_path: Path,
-                                           monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_downgrade_mode_refuses_a_database_behind_the_target(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """An empty (or older) database is `behind`: never upgraded, and the hook FAILS so
+    Helm aborts the rollback instead of reporting success."""
     engine, url = _engine(tmp_path)
     monkeypatch.setenv("DATABASE_URL", url)
     head_file = tmp_path / "target-head"
     head_file.write_text(str(HEAD), encoding="ascii")
-    assert migrate.main(["--downgrade-to-head-of", str(head_file)]) == 0
-    assert migrate.current_revision(engine) is None
+    assert migrate.main(["--downgrade-to-head-of", str(head_file)]) != 0
+    captured = capsys.readouterr()
+    assert "REFUSED" in captured.err and "behind the target revision" in captured.err
+    assert "rollback hook: behind" not in captured.out      # never reported as success
+    assert migrate.current_revision(engine) is None          # never upgrades
 
 
 def test_chart_target_head_one_liner_writes_this_images_head(tmp_path: Path) -> None:

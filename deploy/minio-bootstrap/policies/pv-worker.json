@@ -1,0 +1,27 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadInputs",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+      "Resource": [
+        "arn:aws:s3:::petrovault-raw/*",
+        "arn:aws:s3:::petrovault-curves/*"
+      ]
+    },
+    {
+      "Sid": "WriteArtifacts",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject"],
+      "Resource": [
+        "arn:aws:s3:::petrovault-curves/*",
+        "arn:aws:s3:::petrovault-models/*",
+        "arn:aws:s3:::petrovault-shap/*",
+        "arn:aws:s3:::petrovault-certs/*",
+        "arn:aws:s3:::petrovault-exports/*",
+        "arn:aws:s3:::petrovault-ledger-anchors/*"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "petrovault-qa values",
+  "type": "object",
+  "definitions": {
+    "image": {
+      "type": "object",
+      "required": ["repository", "digest"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1, "pattern": "^[^@:]+(:[0-9]+/[^@:]+)?$"},
+        "digest": {"type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    }
+  },
+  "properties": {
+    "global": {
+      "type": "object",
+      "properties": {
+        "profile": {"const": "production"}
+      }
+    },
+    "migrations": {
+      "type": "object",
+      "properties": {
+        "image": {"$ref": "#/definitions/image"},
+        "rollbackHook": {
+          "type": "object",
+          "required": ["enabled"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "image": {"$ref": "#/definitions/image"},
+            "backoffLimit": {"type": "integer", "minimum": 0},
+            "activeDeadlineSeconds": {"type": "integer", "minimum": 1},
+            "ttlSecondsAfterFinished": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "migration": {
+      "not": {},
+      "description": "Typo guard: the key is `migrations` (e.g. migrations.rollbackHook.enabled)."
+    },
+    "minioBootstrap": {"type": "object", "properties": {"image": {"$ref": "#/definitions/image"}}},
+    "api": {"type": "object", "properties": {"image": {"$ref": "#/definitions/image"}}},
+    "worker": {"type": "object", "properties": {"image": {"$ref": "#/definitions/image"}}},
+    "frontend": {"type": "object", "properties": {"image": {"$ref": "#/definitions/image"}}},
+    "postgresql": {
+      "type": "object",
+      "properties": {
+        "image": {"$ref": "#/definitions/image"},
+        "tls": {"type": "object", "properties": {"enabled": {"const": true}}}
+      }
+    },
+    "redis": {
+      "type": "object",
+      "properties": {
+        "image": {"$ref": "#/definitions/image"},
+        "tls": {"type": "object", "properties": {"enabled": {"const": true}}}
+      }
+    },
+    "minio": {
+      "type": "object",
+      "properties": {
+        "image": {"$ref": "#/definitions/image"},
+        "tls": {"type": "object", "properties": {"enabled": {"const": true}}}
+      }
+    },
+    "celery": {
+      "type": "object",
+      "properties": {
+        "taskSerializer": {"const": "json"},
+        "resultSerializer": {"const": "json"},
+        "acceptContent": {"type": "array", "items": {"const": "json"}, "minItems": 1}
+      }
+    }
+  }
+}

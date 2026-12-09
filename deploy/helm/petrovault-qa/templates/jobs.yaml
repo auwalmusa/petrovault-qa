@@ -1,0 +1,292 @@
+{{- /*
+One-shot bootstrap Jobs (SPEC 6.2 as amended by A-T20), run as Helm hooks:
+
+  * upgrades   - `pre-upgrade`: the new schema / bucket policies are in place before any
+                 api/worker pod of the new revision is created;
+  * first install - `post-install`: PostgreSQL and MinIO are StatefulSets of this very
+                 release, so a `pre-install` hook would wait forever for a database that
+                 Helm only creates after the hook. The Jobs retry (backoffLimit) until
+                 their dependency answers.
+
+Ordering is weight -10 (migrate + grants), then -5 (MinIO bootstrap); Helm waits for each
+Job to complete and fails the release if one fails. `before-hook-creation` replaces the
+previous revision's Job; finished Jobs expire after ttlSecondsAfterFinished.
+
+Hooks alone cannot stop pods that already exist (first install) or that Kubernetes
+reschedules, so the api, worker and scheduler Deployments also carry the
+`wait-for-bootstrap` initContainer (backend.app.db.bootstrap_gate): the main container
+never starts until the schema is at the exact Alembic head of its own image and the
+MinIO bootstrap has completed.
+
+First install: do not pass `--wait` to `helm install` (Helm 3 waits for readiness before
+running post-install hooks, and the pods are gated on those hooks); use
+`kubectl rollout status` afterwards. `--wait` is fine for `helm upgrade`.
+*/ -}}
+{{- $m := dict "ctx" $ "component" "migrate" -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "pv.fullname" . }}-migrate
+  labels:
+    {{- include "pv.componentLabels" $m | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.migrations.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $m | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.api.podSecurityContext) | nindent 8 }}
+      initContainers:
+        # 1. Alembic upgrade + ledger partitions as the schema owner (never api/worker).
+        - name: migrate
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.migrations.image "name" "migrations") }}
+          imagePullPolicy: {{ .Values.migrations.image.pullPolicy }}
+          command:
+            - python
+            - -m
+            - backend.app.db.migrate
+            - --to
+            - head
+            {{- range .Values.migrations.bootstrapPartitions }}
+            - --bootstrap-tenant
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - {name: PETROVAULT_PROFILE, value: production}
+            - {name: DATABASE_URL_FILE, value: /run/secrets/owner/dsn}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: owner, mountPath: /run/secrets/owner, readOnly: true}
+            - {name: pki, mountPath: /run/pki, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        # 2. SPEC 1.1.7 grants: needs superuser (NOLOGIN BYPASSRLS definer role).
+        - name: grants
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.migrations.image "name" "migrations") }}
+          imagePullPolicy: {{ .Values.migrations.image.pullPolicy }}
+          command: ["python", "-m", "backend.app.db.migrate", "--to", "head", "--grants"]
+          env:
+            - {name: PETROVAULT_PROFILE, value: production}
+            - {name: DATABASE_URL_FILE, value: /run/secrets/superuser/dsn}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: superuser, mountPath: /run/secrets/superuser, readOnly: true}
+            - {name: pki, mountPath: /run/pki, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: owner
+          secret:
+            secretName: {{ .Values.migrations.dbOwnerSecret }}
+            defaultMode: 0440
+            items: [{key: dsn, path: dsn}]
+        - name: superuser
+          secret:
+            secretName: {{ .Values.migrations.dbSuperuserSecret }}
+            defaultMode: 0440
+            items: [{key: dsn, path: dsn}]
+        - name: pki
+          secret:
+            secretName: {{ .Values.pki.caSecret }}
+            defaultMode: 0444
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+---
+{{- $b := dict "ctx" $ "component" "minio-bootstrap" }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "pv.fullname" . }}-minio-bootstrap
+  labels:
+    {{- include "pv.componentLabels" $b | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.minioBootstrap.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.minioBootstrap.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.minioBootstrap.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $b | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.minio.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: minio-bootstrap
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.minioBootstrap.image "name" "minioBootstrap") }}
+          imagePullPolicy: {{ .Values.minioBootstrap.image.pullPolicy }}
+          env:
+            - {name: MINIO_ENDPOINT, value: {{ printf "https://%s:9000" (include "pv.host" (dict "ctx" $ "service" "minio")) }}}
+            - {name: MINIO_CA_FILE, value: /run/pki/ca.crt}
+            - {name: MINIO_ROOT_USER_FILE, value: /run/secrets/minio_root_user}
+            - {name: MINIO_ROOT_PASSWORD_FILE, value: /run/secrets/minio_root_password}
+            {{- range $id := list "api" "worker" "verifier" }}
+            - {name: {{ printf "MINIO_%s_ACCESS_KEY_FILE" (upper $id) }}, value: {{ printf "/run/secrets/minio_%s_access_key" $id }}}
+            - {name: {{ printf "MINIO_%s_SECRET_KEY_FILE" (upper $id) }}, value: {{ printf "/run/secrets/minio_%s_secret_key" $id }}}
+            {{- end }}
+            - {name: PV_ANCHOR_RETENTION, value: {{ .Values.minioBootstrap.anchorRetention | quote }}}
+            - {name: PV_EXPORT_EXPIRY_DAYS, value: {{ .Values.minioBootstrap.exportExpiryDays | quote }}}
+          resources:
+            {{- toYaml .Values.minioBootstrap.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: credentials, mountPath: /run/secrets, readOnly: true}
+            - {name: pki, mountPath: /run/pki, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: credentials
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ .Values.minioBootstrap.rootCredentialsSecret }}
+                  items:
+                    - {key: root_user, path: minio_root_user}
+                    - {key: root_password, path: minio_root_password}
+              - secret:
+                  name: {{ .Values.api.minioSecret }}
+                  items:
+                    - {key: access_key, path: minio_api_access_key}
+                    - {key: secret_key, path: minio_api_secret_key}
+              - secret:
+                  name: {{ .Values.worker.minioSecret }}
+                  items:
+                    - {key: access_key, path: minio_worker_access_key}
+                    - {key: secret_key, path: minio_worker_secret_key}
+              - secret:
+                  name: {{ .Values.api.minioVerifierSecret }}
+                  items:
+                    - {key: access_key, path: minio_verifier_access_key}
+                    - {key: secret_key, path: minio_verifier_secret_key}
+        - name: pki
+          secret:
+            secretName: {{ .Values.pki.caSecret }}
+            defaultMode: 0444
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+{{- with .Values.migrations.rollbackHook }}
+{{- if .enabled }}
+{{- /*
+Opt-in schema rollback (SPEC 6.5): `helm.sh/hook: pre-rollback`, rendered only with
+migrations.rollbackHook.enabled=true. Helm runs the hooks of the revision being rolled
+back TO, so in this Job:
+
+  * initContainer `target-head` runs THIS revision's image (migrations.image, i.e. the
+    rollback target) and writes its Alembic head - code it already ships, no database
+    access;
+  * container `downgrade` runs rollbackHook.image (the newer image that applied the
+    migrations and so carries their downgrade scripts) and brings the schema down to
+    that head as the schema owner. It never upgrades, refuses unknown revisions and a
+    `base` target, and is never retried (backoffLimit 0): if it fails, Helm aborts the
+    rollback before any workload changes.
+
+Afterwards the `wait-for-bootstrap` initContainers admit the rolled-back pods only when
+the schema equals their image's head.
+*/}}
+{{- $r := dict "ctx" $ "component" "migrate-rollback" }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "pv.fullname" $ }}-migrate-rollback
+  labels:
+    {{- include "pv.componentLabels" $r | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-rollback
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .backoffLimit }}
+  activeDeadlineSeconds: {{ .activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $r | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "pv.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" $ | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" $.Values.api.podSecurityContext) | nindent 8 }}
+      initContainers:
+        - name: target-head
+          image: {{ include "pv.image" (dict "ctx" $ "image" $.Values.migrations.image "name" "migrations") }}
+          imagePullPolicy: {{ $.Values.migrations.image.pullPolicy }}
+          command:
+            - python
+            - -c
+            - "import sys; from backend.app.db.migrate import head_revision as h; open(sys.argv[1], 'w').write(h() or '')"
+            - /shared/target-head
+          resources:
+            {{- toYaml $.Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: shared, mountPath: /shared}
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        - name: downgrade
+          image: {{ include "pv.image" (dict "ctx" $ "image" .image "name" "migrations.rollbackHook") }}
+          imagePullPolicy: {{ .image.pullPolicy }}
+          command: ["python", "-m", "backend.app.db.migrate", "--downgrade-to-head-of", "/shared/target-head"]
+          env:
+            - {name: PETROVAULT_PROFILE, value: production}
+            - {name: DATABASE_URL_FILE, value: /run/secrets/owner/dsn}
+          resources:
+            {{- toYaml $.Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: shared, mountPath: /shared, readOnly: true}
+            - {name: owner, mountPath: /run/secrets/owner, readOnly: true}
+            - {name: pki, mountPath: /run/pki, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: shared
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: owner
+          secret:
+            secretName: {{ $.Values.migrations.dbOwnerSecret }}
+            defaultMode: 0440
+            items: [{key: dsn, path: dsn}]
+        - name: pki
+          secret:
+            secretName: {{ $.Values.pki.caSecret }}
+            defaultMode: 0444
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+{{- end }}
+{{- end }}

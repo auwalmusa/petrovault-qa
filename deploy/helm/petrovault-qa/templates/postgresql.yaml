@@ -1,0 +1,169 @@
+{{- if .Values.postgresql.enabled }}
+{{- $c := dict "ctx" $ "component" "postgres" -}}
+{{- $pg := .Values.postgresql -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pv.fullname" . }}-postgres
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+data:
+  pg_hba.conf: |
+    {{- $pg.primary.pgHbaConfiguration | nindent 4 }}
+  entrypoint-tls.sh: |
+    {{- .Files.Get "files/entrypoint-tls.sh" | nindent 4 }}
+  10-petrovault-roles.sh: |
+    {{- .Files.Get "files/10-petrovault-roles.sh" | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pv.fullname" . }}-postgres
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "pv.selectorLabels" $c | nindent 4 }}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "pv.fullname" . }}-postgres
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  serviceName: {{ include "pv.fullname" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "pv.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $c | nindent 8 }}
+      annotations:
+        checksum/config: {{ $pg.primary.pgHbaConfiguration | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" $pg.primary.podSecurityContext) | nindent 8 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: {{ include "pv.image" (dict "ctx" $ "image" $pg.image "name" "postgresql") }}
+          imagePullPolicy: {{ $pg.image.pullPolicy }}
+          command: ["/bin/sh", "/etc/petrovault/entrypoint-tls.sh"]
+          args:
+            - postgres
+            - -c
+            - ssl=on
+            - -c
+            - ssl_cert_file=/run/pki/postgres.crt
+            - -c
+            - ssl_key_file=/var/run/postgresql/tls/server.key
+            - -c
+            - ssl_ca_file=/run/pki/ca.crt
+            - -c
+            - ssl_min_protocol_version=TLSv1.2
+            - -c
+            - password_encryption=scram-sha-256
+            - -c
+            - hba_file=/etc/postgresql/pg_hba.conf
+            - -c
+            - log_connections=on
+            - -c
+            - log_disconnections=on
+          env:
+            - {name: POSTGRES_DB, value: {{ $pg.auth.database | quote }}}
+            - {name: POSTGRES_USER, value: {{ $pg.auth.username | quote }}}
+            - {name: POSTGRES_PASSWORD_FILE, value: /run/secrets/db_bootstrap_password}
+            - {name: POSTGRES_INITDB_ARGS, value: "--data-checksums --auth-local=scram-sha-256 --auth-host=scram-sha-256"}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          startupProbe:
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", {{ $pg.auth.username | quote }}, "-d", {{ $pg.auth.database | quote }}]}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", {{ $pg.auth.username | quote }}, "-d", {{ $pg.auth.database | quote }}]}
+            periodSeconds: 10
+          livenessProbe:
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432"]}
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $pg.primary.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: config, mountPath: /etc/postgresql/pg_hba.conf, subPath: pg_hba.conf, readOnly: true}
+            - {name: config, mountPath: /etc/petrovault/entrypoint-tls.sh, subPath: entrypoint-tls.sh, readOnly: true}
+            - {name: initdb, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+            - {name: tls, mountPath: /run/pki, readOnly: true}
+            - {name: credentials, mountPath: /run/secrets, readOnly: true}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+      volumes:
+        - name: config
+          configMap: {name: {{ include "pv.fullname" . }}-postgres, defaultMode: 0444}
+        - name: initdb
+          configMap:
+            name: {{ include "pv.fullname" . }}-postgres
+            defaultMode: 0555
+            items: [{key: 10-petrovault-roles.sh, path: 10-petrovault-roles.sh}]
+        - name: tls
+          secret:
+            secretName: {{ $pg.tls.certificatesSecret }}
+            defaultMode: 0440
+            items:
+              - {key: tls.crt, path: postgres.crt}
+              - {key: tls.key, path: postgres.key}
+              - {key: ca.crt, path: ca.crt}
+        - name: credentials
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ $pg.auth.existingSecret }}
+                  items: [{key: password, path: db_bootstrap_password}]
+              - secret:
+                  name: {{ $pg.auth.rolesSecret }}
+                  items:
+                    - {key: db_owner_password, path: db_owner_password}
+                    - {key: db_api_password, path: db_api_password}
+                    - {key: db_worker_password, path: db_worker_password}
+        - name: run
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 256Mi}
+        {{- if not $pg.primary.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+  {{- if $pg.primary.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "pv.selectorLabels" $c | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $pg.primary.persistence.size }}
+  {{- end }}
+{{- end }}

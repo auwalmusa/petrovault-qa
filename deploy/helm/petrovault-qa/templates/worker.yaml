@@ -1,0 +1,114 @@
+{{- $c := dict "ctx" $ "component" "worker" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pv.fullname" . }}-worker
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicaCount }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "pv.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $c | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.worker.podSecurityContext) | nindent 8 }}
+      # acks_late + idempotent, lease-fenced tasks: a terminated task is redelivered.
+      terminationGracePeriodSeconds: 120
+      initContainers:
+        {{- include "pv.bootstrapGate" (dict "ctx" $ "image" .Values.worker.image "name" "worker" "role" "worker" "logLevel" .Values.worker.logLevel) | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.worker.image "name" "worker") }}
+          imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          command: ["python", "-m", "celery", "-A", "backend.app.workers.celery_app:app", "worker",
+                    "--loglevel=INFO", "--concurrency={{ .Values.worker.concurrency }}",
+                    "--without-gossip", "--without-mingle"]
+          env:
+            {{- include "pv.appEnv" (dict "ctx" $ "role" "worker" "logLevel" .Values.worker.logLevel) | nindent 12 }}
+            - {name: PV_WHEELHOUSE_PATH, value: /opt/petrovault/wheelhouse}
+          volumeMounts:
+            {{- include "pv.appVolumeMounts" . | nindent 12 }}
+          {{- if .Values.worker.livenessProbe.enabled }}
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "python -m celery -A backend.app.workers.celery_app:app inspect ping --timeout 20 --destination celery@$HOSTNAME >/dev/null"]
+            initialDelaySeconds: 60
+            periodSeconds: 120
+            timeoutSeconds: 45
+            failureThreshold: 3
+          {{- end }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+      volumes:
+        {{- include "pv.appCredentialsVolume" (dict "ctx" $ "role" "worker" "db" .Values.worker.dbSecret "redis" .Values.worker.redisSecret "minio" .Values.worker.minioSecret "verifier" .Values.worker.minioVerifierSecret) | nindent 8 }}
+        - name: tmp
+          emptyDir: {sizeLimit: {{ .Values.worker.tmpSizeLimit }}}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if .Values.scheduler.enabled }}
+{{- $s := dict "ctx" $ "component" "scheduler" }}
+---
+# Celery beat: exactly one replica (Recreate) so the recovery sweep is never doubled.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pv.fullname" . }}-scheduler
+  labels:
+    {{- include "pv.componentLabels" $s | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "pv.selectorLabels" $s | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $s | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.worker.podSecurityContext) | nindent 8 }}
+      initContainers:
+        {{- include "pv.bootstrapGate" (dict "ctx" $ "image" .Values.worker.image "name" "worker" "role" "worker" "logLevel" .Values.worker.logLevel) | nindent 8 }}
+      containers:
+        - name: beat
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.worker.image "name" "worker") }}
+          imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          command: ["python", "-m", "celery", "-A", "backend.app.workers.celery_app:app", "beat",
+                    "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+          env:
+            {{- include "pv.appEnv" (dict "ctx" $ "role" "worker" "logLevel" .Values.worker.logLevel) | nindent 12 }}
+          volumeMounts:
+            {{- include "pv.appVolumeMounts" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.scheduler.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+      volumes:
+        {{- include "pv.appCredentialsVolume" (dict "ctx" $ "role" "worker" "db" .Values.worker.dbSecret "redis" .Values.worker.redisSecret "minio" .Values.worker.minioSecret "verifier" .Values.worker.minioVerifierSecret) | nindent 8 }}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+{{- end }}

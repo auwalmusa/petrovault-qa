@@ -11,3 +11,10 @@ dist/
 .coverage
 .coverage.*
 htmlcov/
+# T-20 deploy: generated local PKI, secrets, JWKS, env and air-gap exports (never commit)
+deploy/pki/
+deploy/secrets/
+deploy/jwks/
+deploy/.env
+deploy/images.lock.json
+deploy/out/

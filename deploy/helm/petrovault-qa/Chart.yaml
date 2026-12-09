@@ -1,0 +1,19 @@
+apiVersion: v2
+name: petrovault-qa
+description: >-
+  PetroVault-QA - blind-well TOC prediction with cryptographic audit trails.
+  Air-gapped profile: digest-pinned images, offline PKI/JWKS, TLS to every dependency,
+  non-root read-only pods and default-deny network policies (docs/SPEC.md 6.0 / 6.2).
+type: application
+version: 0.5.0
+appVersion: "0.5.0"
+kubeVersion: ">=1.27.0-0"
+keywords: [petrophysics, toc, conformal-prediction, audit]
+annotations:
+  # SPEC 6.2 amendment A-T20 (docs/SPEC.md 6.5, deploy/README.md "Approved T-20
+  # decisions"): PostgreSQL, Redis and MinIO are first-party StatefulSet templates in
+  # this chart instead of vendored (deprecated) Bitnami subcharts, so there is no
+  # `charts/` directory, no Chart.lock, and nothing is ever fetched on the target
+  # (`helm dependency build` never runs).
+  petrovault.io/dependencies: "none (in-chart postgres/redis/minio StatefulSets)"
+  petrovault.io/spec-amendment: "A-T20"

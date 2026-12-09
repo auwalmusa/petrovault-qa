@@ -1,0 +1,24 @@
+# Build context is the repository root (deploy/docker-compose.build.yml). Default-deny:
+# only the paths each Dockerfile COPYs are sent to the daemon.
+*
+!backend/
+!frontend/
+!deploy/docker/
+!deploy/minio-bootstrap/
+
+# never ship secrets, caches, tests or local tooling state into an image
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+backend/tests/
+backend/**/*.egg-info
+frontend/node_modules/
+frontend/dist/
+frontend/tests/
+frontend/test-results/
+frontend/playwright-report/
+**/.env
+**/*.key
+**/*.pem

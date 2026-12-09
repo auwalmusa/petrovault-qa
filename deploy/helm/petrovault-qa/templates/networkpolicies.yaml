@@ -1,0 +1,187 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $root := . -}}
+{{- $fn := include "pv.fullname" . -}}
+# Default deny: every pod of this release, both directions.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-default-deny
+  labels:
+    {{- include "pv.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/name: {{ include "pv.name" . }}
+  policyTypes: [Ingress, Egress]
+---
+# frontend: ingress controller -> :3000 ; egress -> api:8000
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-frontend
+  labels:
+    {{- include "pv.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" "frontend") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressControllerNamespaceSelector | nindent 14 }}
+      ports: [{protocol: TCP, port: 3000}]
+  egress:
+    - to:
+        {{- include "pv.np.peer" (dict "ctx" $root "component" "api") | nindent 8 }}
+      ports: [{protocol: TCP, port: 8000}]
+    {{- include "pv.np.dns" . | nindent 4 }}
+---
+# api: frontend + ingress controller -> :8000 ; egress -> postgres, redis, minio
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-api
+  labels:
+    {{- include "pv.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" "api") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- include "pv.np.peer" (dict "ctx" $root "component" "frontend") | nindent 8 }}
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressControllerNamespaceSelector | nindent 14 }}
+      ports: [{protocol: TCP, port: 8000}]
+  egress:
+    - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "postgres") | nindent 8 }}
+      ports: [{protocol: TCP, port: 5432}]
+    - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "redis") | nindent 8 }}
+      ports: [{protocol: TCP, port: 6379}]
+    - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "minio") | nindent 8 }}
+      ports: [{protocol: TCP, port: 9000}]
+    {{- include "pv.np.dns" . | nindent 4 }}
+{{- range $component := list "worker" "scheduler" }}
+---
+# {{ $component }}: no ingress ; egress -> postgres, redis, minio
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-{{ $component }}
+  labels:
+    {{- include "pv.labels" $root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" $component) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "postgres") | nindent 8 }}
+      ports: [{protocol: TCP, port: 5432}]
+    - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "redis") | nindent 8 }}
+      ports: [{protocol: TCP, port: 6379}]
+    - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "minio") | nindent 8 }}
+      ports: [{protocol: TCP, port: 9000}]
+    {{- include "pv.np.dns" $root | nindent 4 }}
+{{- end }}
+{{- /* migrate-rollback: always rendered, because the pre-rollback hook runs while the
+current revision's policies are still the live ones. */}}
+{{- range $component := list "migrate" "migrate-rollback" }}
+---
+# {{ $component }} job: egress -> postgres only
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-{{ $component }}
+  labels:
+    {{- include "pv.labels" $root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" $component) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "postgres") | nindent 8 }}
+      ports: [{protocol: TCP, port: 5432}]
+    {{- include "pv.np.dns" $root | nindent 4 }}
+{{- end }}
+---
+# minio-bootstrap job: egress -> minio only
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-minio-bootstrap
+  labels:
+    {{- include "pv.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" "minio-bootstrap") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: {{- include "pv.np.peer" (dict "ctx" $root "component" "minio") | nindent 8 }}
+      ports: [{protocol: TCP, port: 9000}]
+    {{- include "pv.np.dns" . | nindent 4 }}
+---
+# postgres: ingress from api, worker, scheduler, migrate, migrate-rollback ; no egress
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-postgres
+  labels:
+    {{- include "pv.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" "postgres") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- range $p := list "api" "worker" "scheduler" "migrate" "migrate-rollback" }}
+        {{- include "pv.np.peer" (dict "ctx" $root "component" $p) | nindent 8 }}
+        {{- end }}
+      ports: [{protocol: TCP, port: 5432}]
+---
+# redis: ingress from api, worker, scheduler ; no egress
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-redis
+  labels:
+    {{- include "pv.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" "redis") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- range $p := list "api" "worker" "scheduler" }}
+        {{- include "pv.np.peer" (dict "ctx" $root "component" $p) | nindent 8 }}
+        {{- end }}
+      ports: [{protocol: TCP, port: 6379}]
+---
+# minio: ingress from api, worker, scheduler, minio-bootstrap ; no egress
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-minio
+  labels:
+    {{- include "pv.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pv.selectorLabels" (dict "ctx" $root "component" "minio") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- range $p := list "api" "worker" "scheduler" "minio-bootstrap" }}
+        {{- include "pv.np.peer" (dict "ctx" $root "component" $p) | nindent 8 }}
+        {{- end }}
+      ports: [{protocol: TCP, port: 9000}]
+{{- end }}

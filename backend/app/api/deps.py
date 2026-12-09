@@ -198,6 +198,9 @@ class AuthGateMiddleware:
         self.fastapi_app = fastapi_app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":  # lifespan has no path; uvicorn would disable it
+            await self.app(scope, receive, send)
+            return
         path = canonical_path(scope)
         canonical = is_canonical_request_path(scope)
         # Skip the gate only when the canonical *and* the raw view agree: a public probe

@@ -1,0 +1,72 @@
+{{- $c := dict "ctx" $ "component" "frontend" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pv.fullname" . }}-frontend
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  replicas: {{ .Values.frontend.replicaCount }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "pv.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $c | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" .Values.frontend.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: frontend
+          image: {{ include "pv.image" (dict "ctx" $ "image" .Values.frontend.image "name" "frontend") }}
+          imagePullPolicy: {{ .Values.frontend.image.pullPolicy }}
+          ports:
+            - {name: http, containerPort: 3000, protocol: TCP}
+          env:
+            - {name: PV_API_UPSTREAM, value: {{ printf "%s-api:%v" (include "pv.fullname" .) .Values.api.service.port | quote }}}
+          readinessProbe:
+            httpGet: {path: /nginx-health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /nginx-health, port: http}
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.frontend.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pv.fullname" . }}-frontend
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  type: {{ .Values.frontend.service.type }}
+  selector:
+    {{- include "pv.selectorLabels" $c | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .Values.frontend.service.port }}, targetPort: http, protocol: TCP}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pv.fullname" . }}-frontend
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.frontend.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "pv.selectorLabels" $c | nindent 6 }}

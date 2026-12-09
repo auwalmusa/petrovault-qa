@@ -8,6 +8,8 @@ that inserts ``audit_ledger_heads`` rows).
 from __future__ import annotations
 
 import argparse
+import re
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -62,6 +64,51 @@ def head_revision() -> str | None:
 def is_at_head(engine: Engine) -> bool:
     """Readiness: the database schema is at the latest revision."""
     return current_revision(engine) == head_revision()
+
+
+class RollbackRefused(RuntimeError):
+    """The schema cannot be safely brought down to the requested revision."""
+
+
+_REVISION_ID: Final = re.compile(r"^[0-9A-Za-z_]{1,64}$")
+
+
+def downgrade_to_target(engine: Engine, target: str) -> str:
+    """Bring the schema DOWN to ``target`` (Helm ``pre-rollback`` hook, SPEC 6.5).
+
+    ``target`` is the Alembic head of the image being rolled back to. This image must
+    contain the database's current revision (its downgrade scripts). Returns
+    ``"at-target"`` (nothing to do), ``"behind"`` (the database is older than the target:
+    nothing is changed, and :func:`main` exits non-zero so the rollback aborts) or
+    ``"downgraded"``. Raises :class:`RollbackRefused` when either revision is unknown to
+    this image, so an unsafe rollback fails closed before Helm changes anything.
+    """
+    with engine.connect() as connection:
+        script = ScriptDirectory.from_config(alembic_config(connection))
+    known = {rev.revision for rev in script.walk_revisions()}
+    if target != "base" and target not in known:
+        raise RollbackRefused("target revision is unknown to this image")
+    current = current_revision(engine)
+    if current == target or (current is None and target == "base"):
+        return "at-target"
+    if current is None:
+        return "behind"
+    if current not in known:
+        raise RollbackRefused("database revision is unknown to this image; run the "
+                              "rollback hook with an image that contains it")
+    lineage = {rev.revision for rev in script.iterate_revisions(current, "base")}
+    if target != "base" and target not in lineage:
+        return "behind"
+    downgrade(engine, target)
+    return "downgraded"
+
+
+def read_target_head(path: Path) -> str:
+    """Target revision written by the hook's ``target-head`` initContainer (never base)."""
+    target = path.read_text(encoding="ascii").strip()
+    if not _REVISION_ID.match(target) or target == "base":
+        raise RollbackRefused("target head file does not name an Alembic revision")
+    return target
 
 
 def bootstrap_partitions(engine: Engine, tenant_ids: Sequence[str]) -> list[str]:
@@ -141,8 +188,10 @@ def grant_statements() -> list[str]:
             f"REVOKE ALL ON FUNCTION {qualified} FROM petrovault_api",
             f"GRANT EXECUTE ON FUNCTION {qualified} TO {WORKER_ROLE}",
         ]
-    # /readyz runs under the API identity: schema-head check needs this one read.
-    statements.append(f"GRANT SELECT ON {SCHEMA}.alembic_version TO petrovault_api")
+    # /readyz (API) and the Helm start-up gate (api + worker pods, bootstrap_gate) check
+    # the schema head under the runtime identities: this one read each.
+    for role in _ROLE_GRANTS:
+        statements.append(f"GRANT SELECT ON {SCHEMA}.alembic_version TO {role}")
     statements.append("GRANT CONNECT ON DATABASE petrovault TO petrovault_readiness")
     return statements
 
@@ -164,8 +213,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--bootstrap-tenant", action="append", default=[],
                         help="create the ledger head row for a partition (repeatable)")
     parser.add_argument("--grants", action="store_true", help="apply PostgreSQL grants")
+    parser.add_argument("--downgrade-to-head-of", type=Path, metavar="FILE",
+                        help="pre-rollback: downgrade to the revision named in FILE (the "
+                             "rollback target image's Alembic head); never upgrades")
     args = parser.parse_args(argv)
     engine = create_db_engine(Settings.from_env().database_url)
+    if args.downgrade_to_head_of is not None:
+        try:
+            target = read_target_head(args.downgrade_to_head_of)
+            outcome = downgrade_to_target(engine, target)
+        except (OSError, UnicodeDecodeError, RollbackRefused) as exc:
+            message = str(exc) if isinstance(exc, RollbackRefused) else "target head unreadable"
+            print(f"rollback hook: REFUSED - {message}", file=sys.stderr)
+            return 2
+        if outcome == "behind":
+            # Never upgrades, and the rolled-back pods could never pass the start-up gate:
+            # fail the hook so Helm aborts the rollback before any workload changes.
+            print(f"rollback hook: REFUSED - database is behind the target revision "
+                  f"(target {target}); nothing was changed", file=sys.stderr)
+            return 2
+        print(f"rollback hook: {outcome} (target {target})")
+        return 0
     upgrade(engine, args.to)
     if args.grants:  # pragma: no cover - PostgreSQL only
         apply_grants(engine)

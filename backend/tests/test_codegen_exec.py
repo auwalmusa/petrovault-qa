@@ -607,9 +607,12 @@ def test_requirements_lock_pins_exact_runtime_with_hashes(
                               for h in hashes)
         wheel = wheelhouse / f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
         assert hashes == [SHA_LINE + hashlib.sha256(wheel.read_bytes()).hexdigest()]
-    for name, version in {"mapie": "1.6.0", "scikit-learn": "1.5.2", "xgboost": "3.4.1",
+    for name, version in {"mapie": "1.6.0", "scikit-learn": "1.5.2",
                           "lightgbm": "4.7.0", "numpy": "2.4.6"}.items():
         assert pins[name] == version == metadata.version(name)
+    # XGBoost differs by interpreter (3.4.x needs Python >= 3.12; the Python 3.11
+    # runtime lock pins 3.2.0): the bundle must pin exactly what is installed.
+    assert pins["xgboost"] == metadata.version("xgboost")
     assert set(LOCK_ROOTS) <= set(pins)
     assert {"threadpoolctl", "scipy", "joblib"} <= set(pins)
     assert list(pins) == sorted(pins)

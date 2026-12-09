@@ -1,0 +1,104 @@
+{{- if .Values.minio.enabled }}
+{{- $c := dict "ctx" $ "component" "minio" -}}
+{{- $m := .Values.minio -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pv.fullname" . }}-minio
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "pv.selectorLabels" $c | nindent 4 }}
+  ports:
+    - {name: s3, port: 9000, targetPort: s3}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "pv.fullname" . }}-minio
+  labels:
+    {{- include "pv.componentLabels" $c | nindent 4 }}
+spec:
+  serviceName: {{ include "pv.fullname" . }}-minio
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "pv.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pv.componentLabels" $c | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pv.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pv.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pv.podSecurityContext" (dict "ctx" $ "override" $m.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: minio
+          image: {{ include "pv.image" (dict "ctx" $ "image" $m.image "name" "minio") }}
+          imagePullPolicy: {{ $m.image.pullPolicy }}
+          args: ["server", "/data", "--certs-dir", "/run/pki/minio", "--console-address", ":9001"]
+          env:
+            - {name: MINIO_ROOT_USER_FILE, value: /run/secrets/root_user}          # bootstrap Job only
+            - {name: MINIO_ROOT_PASSWORD_FILE, value: /run/secrets/root_password}
+            - {name: MINIO_BROWSER, value: {{ ternary "on" "off" $m.console | quote }}}
+            - {name: MINIO_UPDATE, value: "off"}
+            - {name: HOME, value: /tmp}
+          ports:
+            - {name: s3, containerPort: 9000}
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: s3, scheme: HTTPS}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /minio/health/live, port: s3, scheme: HTTPS}
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $m.resources | nindent 12 }}
+          securityContext:
+            {{- include "pv.containerSecurityContext" (dict "ctx" $) | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tls, mountPath: /run/pki/minio, readOnly: true}
+            - {name: root, mountPath: /run/secrets, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $m.tls.existingSecret }}
+            defaultMode: 0440
+            items:
+              - {key: public.crt, path: public.crt}
+              - {key: private.key, path: private.key}
+              - {key: ca.crt, path: CAs/ca.crt}
+        - name: root
+          secret:
+            secretName: {{ $m.auth.existingSecret }}
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        {{- if not $m.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+  {{- if $m.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "pv.selectorLabels" $c | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $m.persistence.size }}
+  {{- end }}
+{{- end }}

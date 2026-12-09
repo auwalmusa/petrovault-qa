@@ -9,3 +9,5 @@ deploy/**/*.ps1 text eol=crlf
 deploy/**/*.tgz binary
 backend/requirements*.lock text eol=lf
 backend/pyproject.toml text eol=lf
+# T-21: CI workflows and helper scripts run on Linux runners
+.github/** text eol=lf

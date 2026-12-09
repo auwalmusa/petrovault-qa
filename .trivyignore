@@ -1,0 +1,19 @@
+# Trivy vulnerability exceptions for the CI container gate (.github/workflows/ci.yml).
+#
+# Policy (docs/SPEC.md 6.4.2 "Container Scan"; T-21):
+#   * CI fails on any CRITICAL or HIGH vulnerability that has a released fix and is not
+#     listed here. Unfixed findings (no upstream fix) are excluded by `ignore-unfixed`.
+#   * An exception is allowed only for an OS/upstream finding that cannot be fixed by a
+#     base-image digest bump or a dependency update. Each entry MUST carry, on the
+#     comment lines directly above it: the affected image(s) and package, why it is not
+#     exploitable or not fixable here, the reviewer, and an expiry date. Use Trivy's
+#     expiry syntax so an exception lapses automatically, e.g.
+#
+#       # image: petrovault/api  package: libexample1 (Debian bookworm)
+#       # reason: vulnerable code path (XYZ parser) is not reachable from the API
+#       # reviewer: <name>  added: 2026-12-09
+#       CVE-2026-00000 exp:2027-03-09
+#
+#   * Expired or unjustified entries are removed, not renewed silently.
+#
+# No exceptions are currently granted.

@@ -1,0 +1,436 @@
+# PetroVault-QA CI - blocking verification gates (docs/SPEC.md 6.4.1 / 6.4.2, T-21).
+#
+# Supply chain:
+#   * every `uses:` is pinned to a full 40-character commit SHA (resolved with
+#     `git ls-remote`, annotated tags peeled to the commit they point at); the comment
+#     names the release it corresponds to. Governance: backend/tests/test_ci_workflow.py.
+#   * every container image used by a step is digest-pinned (env below).
+#   * the token is read-only (`contents: read`); no job is granted more. Trivy SARIF/JSON
+#     reports and SBOMs are uploaded as workflow artifacts, not to code scanning.
+#   * Trivy: aquasecurity/trivy-action v0.36.0 (post-compromise release; bundles
+#     setup-trivy v0.2.6) running an explicitly pinned Trivy binary (TRIVY_VERSION).
+#     The compromised trivy-action / setup-trivy / Trivy releases (CVE-2026-33634) are
+#     blocked by backend/tests/test_ci_workflow.py, which lists the banned ranges.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main, develop]
+    # labeled/unlabeled: re-evaluate the protected-path guard when the approval label
+    # (protected-paths-approved) is added or removed.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "22"                     # matches deploy/docker/frontend.Dockerfile
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_NO_INPUT: "1"
+  HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
+  SYFT_IMAGE: anchore/syft@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a  # v1.57.2, as export_airgap.ps1
+  TRIVY_VERSION: v0.70.0
+  ROLLBACK_DIGEST: sha256:5555555555555555555555555555555555555555555555555555555555555555
+
+jobs:
+  # --------------------------------------------------------------------------- Job 1
+  backend:
+    name: Backend quality, security & coverage gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0               # git diff --check against the merge base
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.lock
+
+      - name: Install hash-locked dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r backend/requirements-dev.lock
+
+      - name: ruff
+        run: ruff check backend deploy/scripts
+
+      - name: mypy
+        run: mypy backend/app deploy/scripts
+
+      - name: bandit (SAST, medium+ severity)
+        run: bandit -r backend/app -ll
+
+      - name: Resolve diff base
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          GIT_REF: ${{ github.ref }}
+        run: bash .github/scripts/diff_base.sh >> "$GITHUB_OUTPUT"
+
+      - name: git diff --check (whitespace errors in the change set)
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: git diff --check "$BASE" HEAD
+
+      - name: pytest with coverage gate (>= 85 %)
+        run: >-
+          pytest backend/tests
+          --cov=backend/app --cov-fail-under=85
+          --cov-report=term --cov-report=xml:coverage.xml
+          --junitxml=pytest-junit.xml
+
+      - name: Upload test and coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-test-reports
+          path: |
+            coverage.xml
+            pytest-junit.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  # --------------------------------------------------------------------------- Job 2
+  frontend:
+    name: Frontend build & check gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: npm ci (lockfile only, no lifecycle scripts)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: lint
+        run: npm run lint
+
+      - name: typecheck
+        run: npm run typecheck
+
+      - name: production build
+        run: npm run build
+
+      - name: Verify build output
+        run: |
+          test -s dist/index.html
+          ls dist/assets/*.js >/dev/null
+          du -sh dist
+
+      - name: Install Playwright Chromium
+        run: npx --no-install playwright install --with-deps chromium
+
+      - name: e2e smoke tests (mocked API)
+        run: npm run test:e2e
+
+      - name: Upload frontend build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # --------------------------------------------------------------------------- Job 3
+  deploy-assets:
+    name: Helm, deploy assets & protected-path guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0               # protected-path diff against the merge base
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.lock
+
+      - name: Install hash-locked dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r backend/requirements-dev.lock
+
+      - name: Pull digest-pinned Helm image
+        # The deploy tests look the image up as alpine/helm:3.17.3; the tag is applied
+        # locally to exactly the pinned digest.
+        run: |
+          docker pull "$HELM_IMAGE"
+          docker tag "$HELM_IMAGE" alpine/helm:3.17.3
+
+      - name: helm lint --strict (defaults)
+        run: >-
+          docker run --rm --network none -v "$PWD/deploy/helm:/charts:ro" -w /charts "$HELM_IMAGE"
+          lint petrovault-qa -f petrovault-qa/ci/test-values.yaml --strict
+
+      - name: helm lint --strict (rollback hook enabled)
+        run: >-
+          docker run --rm --network none -v "$PWD/deploy/helm:/charts:ro" -w /charts "$HELM_IMAGE"
+          lint petrovault-qa -f petrovault-qa/ci/test-values.yaml --strict
+          --set migrations.rollbackHook.enabled=true
+          --set "migrations.rollbackHook.image.digest=$ROLLBACK_DIGEST"
+
+      - name: Deploy asset and migrate-rollback tests
+        run: pytest backend/tests/test_deploy_assets.py backend/tests/test_migrate_rollback.py
+
+      - name: Resolve diff base
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          GIT_REF: ${{ github.ref }}
+        run: bash .github/scripts/diff_base.sh >> "$GITHUB_OUTPUT"
+
+      - name: Protected-path guard (raw benchmark pack, papers/artifacts)
+        # field_packs/goldwyer_benchmark/raw/ is immutable (and must match
+        # MANIFEST.sha256). papers/artifacts/ changes in a pull request need the
+        # `protected-paths-approved` label; on push they are listed for review.
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+          ARTIFACTS_APPROVED: >-
+            ${{ github.event_name == 'push'
+                || contains(github.event.pull_request.labels.*.name, 'protected-paths-approved') }}
+        run: |
+          allow=()
+          if [ "$ARTIFACTS_APPROVED" = "true" ]; then allow=(--allow-artifacts); fi
+          python deploy/scripts/protected_paths.py --base "$BASE" --head HEAD "${allow[@]}"
+
+  # ------------------------------------------------- Job 3b (Windows-host scripts)
+  windows-installer:
+    name: Windows air-gap installer & exporter (pwsh)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.lock
+
+      - name: Install hash-locked dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r backend/requirements-dev.lock
+
+      - name: install_airgap.ps1 / export_airgap.ps1 tests
+        run: pytest backend/tests/test_deploy_assets.py
+
+  # --------------------------------------------------------------------------- Job 4
+  containers:
+    name: Container build, Trivy CVE scan & CycloneDX SBOM gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PV_VERSION: ci-${{ github.sha }}
+      REPORTS: ${{ github.workspace }}/ci-reports
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python (SBOM gate runs deploy/scripts/airgap_bundle.py)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install the hash-locked cryptography wheels only
+        run: |
+          python - "$RUNNER_TEMP/airgap-tool.lock" <<'EOF'
+          import re, sys
+          from pathlib import Path
+          text = Path("backend/requirements.lock").read_text(encoding="utf-8")
+          blocks = re.split(r"\n(?=[A-Za-z0-9])", text)
+          keep = [b for b in blocks if re.match(r"(cryptography|cffi|pycparser)==", b)]
+          if len(keep) != 3:
+              raise SystemExit(f"expected cryptography, cffi, pycparser in the lock: {keep}")
+          Path(sys.argv[1]).write_text("\n".join(keep) + "\n", encoding="utf-8")
+          EOF
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/airgap-tool.lock"
+          python -c "import cryptography; print('cryptography', cryptography.__version__)"
+
+      - name: Build production images (T-20 Dockerfiles)
+        run: docker compose -f deploy/docker-compose.build.yml build
+
+      - name: List built images
+        run: |
+          mkdir -p "$REPORTS/trivy" "$REPORTS/sbom"
+          for name in api worker frontend minio-bootstrap; do
+            docker image inspect "petrovault/$name:$PV_VERSION" --format '{{.Id}} {{.Size}}' \
+              | sed "s|^|petrovault/$name:$PV_VERSION |"
+          done
+
+      # Trivy: fail on any unignored, fixable CRITICAL/HIGH finding (ignore-unfixed:
+      # vulnerabilities with no released fix cannot be remediated by a rebuild; they
+      # stay visible in the base-image update cycle). Exceptions: .trivyignore only.
+      - name: Trivy scan - api
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: petrovault/api:${{ env.PV_VERSION }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          format: json
+          output: ci-reports/trivy/trivy-api.json
+          exit-code: "1"
+
+      - name: Trivy scan - worker
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: petrovault/worker:${{ env.PV_VERSION }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          format: json
+          output: ci-reports/trivy/trivy-worker.json
+          exit-code: "1"
+
+      - name: Trivy scan - frontend
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: petrovault/frontend:${{ env.PV_VERSION }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          format: json
+          output: ci-reports/trivy/trivy-frontend.json
+          exit-code: "1"
+
+      - name: Trivy scan - minio-bootstrap
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: petrovault/minio-bootstrap:${{ env.PV_VERSION }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          format: json
+          output: ci-reports/trivy/trivy-minio-bootstrap.json
+          exit-code: "1"
+
+      - name: Convert Trivy reports to SARIF
+        if: ${{ !cancelled() }}
+        run: |
+          trivy --version
+          for report in "$REPORTS"/trivy/trivy-*.json; do
+            [ -s "$report" ] || continue
+            trivy convert --format sarif --output "${report%.json}.sarif" "$report"
+          done
+          ls -l "$REPORTS/trivy"
+
+      - name: Upload Trivy reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-reports
+          path: ci-reports/trivy/
+          if-no-files-found: error
+          retention-days: 30
+
+      # CycloneDX SBOMs exactly as export_airgap.ps1 produces them: the digest-pinned
+      # syft container, offline, over `docker save` archives; the wheelhouse is the one
+      # baked into the worker image, scanned through its extracted dist-info METADATA.
+      - name: Generate CycloneDX SBOMs (images)
+        if: ${{ !cancelled() }}
+        run: |
+          images="$RUNNER_TEMP/images"
+          mkdir -p "$images" "$REPORTS/sbom"
+          docker pull --quiet "$SYFT_IMAGE"
+          for name in api worker frontend minio-bootstrap; do
+            docker save "petrovault/$name:$PV_VERSION" -o "$images/$name.tar"
+            docker run --rm --network none -v "$images:/in:ro" -v "$REPORTS/sbom:/out" \
+              "$SYFT_IMAGE" "docker-archive:/in/$name.tar" \
+              -o "cyclonedx-json=/out/sbom_petrovault_$name.json" -q
+            rm -f "$images/$name.tar"
+          done
+
+      - name: Generate CycloneDX SBOM (wheelhouse) and check completeness
+        if: ${{ !cancelled() }}
+        run: |
+          wheels="$RUNNER_TEMP/wheelhouse"
+          scan="$RUNNER_TEMP/wheel-scan"
+          mkdir -p "$wheels"
+          cid="$(docker create "petrovault/worker:$PV_VERSION")"
+          docker cp "$cid:/opt/petrovault/wheelhouse/." "$wheels"
+          docker rm "$cid"
+          python deploy/scripts/airgap_bundle.py wheelhouse --dir "$wheels" --lock backend/requirements.lock
+          python deploy/scripts/airgap_bundle.py wheel-metadata --dir "$wheels" --out "$scan"
+          docker run --rm --network none -v "$scan:/in:ro" -v "$REPORTS/sbom:/out" \
+            "$SYFT_IMAGE" "dir:/in" -o "cyclonedx-json=/out/sbom_wheelhouse.json" -q
+          python deploy/scripts/airgap_bundle.py wheel-sbom-check --dir "$wheels" --sbom "$REPORTS/sbom/sbom_wheelhouse.json"
+
+      - name: Validate every SBOM with airgap_bundle.py (RFC 8259 CycloneDX 1.4-1.7 gate)
+        id: sbom_gate
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          sboms=("$REPORTS"/sbom/sbom_*.json)
+          if [ "${#sboms[@]}" -ne 5 ]; then
+            echo "expected 5 SBOMs (4 images + wheelhouse), found ${#sboms[@]}" >&2
+            exit 1
+          fi
+          python deploy/scripts/airgap_bundle.py sbom-check --sbom "${sboms[@]}"
+
+      - name: Upload validated SBOMs
+        # only SBOMs that passed the gate are published (a Trivy failure still fails
+        # the job, but does not withhold valid SBOMs)
+        if: ${{ !cancelled() && steps.sbom_gate.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-cyclonedx
+          path: ci-reports/sbom/
+          if-no-files-found: error
+          retention-days: 90

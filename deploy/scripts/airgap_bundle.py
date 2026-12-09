@@ -30,6 +30,8 @@ segments (never ``.``/``..``); and ``sbom/sbom_<image>.json`` for every image pl
                extract each wheel's dist-info/METADATA for syft (which ignores .whl files)
     wheel-sbom-check --dir WHEELHOUSE --sbom sbom_wheelhouse.json
                every wheel is a `library` component (name + version) of the SBOM
+    sbom-check --sbom FILE [FILE ...] [--allow-empty]
+               the CycloneDX release gate on standalone SBOMs (CI), non-empty by default
     chart      --src deploy/helm/petrovault-qa --out DIR
                deterministic ``<name>-<version>.tgz`` (the layout ``helm package`` emits)
     tar        --src DIR --out BUNDLE.tar
@@ -363,8 +365,17 @@ def cmd_seal(args: argparse.Namespace) -> int:
         path = root / rel
         if path.is_file() and b"\r" in path.read_bytes():
             raise SystemExit(f"{rel} has CR line endings (LF required) - refusing to sign")
-    lock = json.loads((root / "images.lock.json").read_text("utf-8-sig"))
-    images = [str(i) for i in lock["images"]]
+    # Same strict RFC 8259 rules as the installers' phase-3 lock check (no BOM, no
+    # duplicate keys, no NaN/Infinity, one document): never sign a lock they would refuse.
+    try:
+        lock = strict_json_bytes((root / "images.lock.json").read_bytes())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"images.lock.json is not strict JSON ({exc}) - refusing to sign") \
+            from None
+    raw_images = lock.get("images") if isinstance(lock, dict) else None
+    if not isinstance(raw_images, list) or not all(isinstance(i, str) for i in raw_images):
+        raise SystemExit("images.lock.json has no list of image strings - refusing to sign")
+    images: list[str] = raw_images
     for rel in required_sboms(images):  # fail closed before anything is signed
         if not (root / rel).is_file():
             raise SystemExit(f"required SBOM missing: {rel} - refusing to sign")
@@ -433,10 +444,14 @@ def cmd_wheel_metadata(args: argparse.Namespace) -> int:
 
 def cmd_wheel_sbom_check(args: argparse.Namespace) -> int:
     """Every wheel must be a ``library`` component (name + version) of the SBOM."""
-    doc = json.loads(args.sbom.read_bytes())
+    try:  # the same strict parser as seal/check and both installers
+        doc = strict_json_bytes(args.sbom.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"wheelhouse SBOM is not strict JSON ({exc})") from None
     problem = cyclonedx_doc_problem(doc)
     if problem:
         raise SystemExit(f"wheelhouse SBOM is not CycloneDX JSON ({problem})")
+    assert isinstance(doc, dict)  # nosec B101 - narrowed by cyclonedx_doc_problem
     listed = {(_pep503(str(c["name"])), str(c.get("version", "")))
               for c in doc["components"] if c["type"] == "library"}
     missing = []
@@ -447,6 +462,29 @@ def cmd_wheel_sbom_check(args: argparse.Namespace) -> int:
     if missing:
         raise SystemExit("wheelhouse SBOM lacks: " + ", ".join(missing))
     print(f"wheelhouse SBOM covers all {len(list(args.dir.glob('*.whl')))} wheels")
+    return 0
+
+
+def cmd_sbom_check(args: argparse.Namespace) -> int:
+    """Each ``--sbom`` file must pass the exact release gate of ``seal``/``check`` and the
+    installers (one strict RFC 8259 document, CycloneDX 1.4-1.7 structure) and, unless
+    ``--allow-empty``, list at least one component: an empty SBOM means the scanner saw
+    nothing (CI, docs/SPEC.md 6.4.2 "SBOM Generation")."""
+    problems: list[str] = []
+    for path in args.sbom:
+        problem = cyclonedx_problem(path)
+        if problem is None and not args.allow_empty:
+            doc = strict_json_bytes(path.read_bytes())
+            assert isinstance(doc, dict)  # nosec B101 - narrowed by cyclonedx_problem
+            if not doc["components"]:
+                problem = f"SBOM lists no components: {path.name}"
+        if problem:
+            problems.append(problem)
+        else:
+            print(f"SBOM OK: {path.name}")
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        raise SystemExit(f"SBOM gate FAILED ({len(problems)} problem(s))")
     return 0
 
 
@@ -559,6 +597,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dir", type=Path, required=True)
     p.add_argument("--sbom", type=Path, required=True)
     p.set_defaults(func=cmd_wheel_sbom_check)
+    p = sub.add_parser("sbom-check")
+    p.add_argument("--sbom", type=Path, required=True, nargs="+")
+    p.add_argument("--allow-empty", action="store_true",
+                   help="accept an SBOM whose components array is empty")
+    p.set_defaults(func=cmd_sbom_check)
     p = sub.add_parser("chart")
     p.add_argument("--src", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)

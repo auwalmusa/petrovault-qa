@@ -504,7 +504,11 @@ def _posix_probe() -> tuple[list[str] | None, set[str]]:
 POSIX, POSIX_TOOLS = _posix_probe()
 needs_linux = pytest.mark.skipif(POSIX is None,
                                  reason=f"no Linux python3 (native or WSL {WSL_DISTRO})")
-needs_pwsh = pytest.mark.skipif(PWSH is None, reason="no pwsh")
+# install_airgap.ps1 / export_airgap.ps1 are Windows-host scripts (Windows ACLs,
+# WindowsIdentity, same-volume Directory.Move): pwsh on Linux cannot run them. CI covers
+# them on windows-latest and install_airgap.sh natively on ubuntu-latest.
+needs_pwsh = pytest.mark.skipif(PWSH is None or os.name != "nt",
+                                reason="no pwsh on a Windows host")
 
 API_REPO, API_DIGEST = TEST_IMAGES["api"].split("@sha256:")
 PG_REPO, PG_DIGEST = TEST_IMAGES["postgres"].split("@sha256:")
@@ -654,7 +658,7 @@ INSTALLERS = [
         "openssl" not in POSIX_TOOLS, reason="no Linux openssl")),
     pytest.param("ps1", "python", id="ps1-python", marks=needs_pwsh),
     pytest.param("ps1", "openssl", id="ps1-openssl", marks=pytest.mark.skipif(
-        not (PWSH and OPENSSL), reason="no pwsh/openssl")),
+        not (PWSH and OPENSSL) or os.name != "nt", reason="no pwsh/openssl on Windows")),
 ]
 SIGNATURE_BANNER = {("sh", "cryptography"): "signature OK (cryptography)",
                     ("sh", "openssl"): "signature OK (openssl pkeyutl)",
@@ -1929,6 +1933,91 @@ def test_wheel_sbom_check_requires_every_wheel(tmp_path: Path) -> None:
         assert result.returncode != 0, doc
 
 
+# Build-host sealing and standalone SBOM checks parse with strict_json_bytes(): the same
+# UTF-8/no-BOM/no-duplicate-key/no-NaN RFC 8259 rules as both offline installers.
+def _strict_json_violations(doc: dict[str, Any]) -> dict[str, bytes]:
+    valid = json.dumps(doc).encode()
+    first_key = next(iter(doc))
+    return {
+        "utf8-bom": b"\xef\xbb\xbf" + valid,
+        "duplicate-key": b"{" + json.dumps(first_key).encode() + b": "
+                         + json.dumps(doc[first_key]).encode() + b", " + valid[1:],
+        "nan": valid[:-1] + b', "x": NaN}',
+    }
+
+
+@pytest.mark.parametrize("case", ["utf8-bom", "duplicate-key", "nan"])
+def test_seal_parses_the_image_lock_strictly(case: str, tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    stage = release.stage()
+    lock = json.loads((stage / "images.lock.json").read_bytes())
+    (stage / "images.lock.json").write_bytes(_strict_json_violations(lock)[case])
+    result = _helper("seal", "--bundle", stage, "--key", release.key_pem,
+                     "--version", BUNDLE_VERSION, "--sbom-tool", "test")
+    assert result.returncode != 0
+    assert "images.lock.json is not strict JSON" in result.stderr
+    assert "refusing to sign" in result.stderr
+    assert not (stage / "release-manifest.json").exists()
+    assert not (stage / "release-manifest.json.sig").exists()
+
+
+def test_seal_refuses_an_image_lock_without_an_image_list(tmp_path: Path) -> None:
+    release = Release(tmp_path)
+    stage = release.stage()
+    for lock in ([], {"images": "petrovault/api"}, {"images": [1]}, {"services": {}}):
+        (stage / "images.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+        result = _helper("seal", "--bundle", stage, "--key", release.key_pem,
+                         "--version", BUNDLE_VERSION, "--sbom-tool", "test")
+        assert result.returncode != 0 and "no list of image strings" in result.stderr, lock
+        assert not (stage / "release-manifest.json.sig").exists()
+
+
+@pytest.mark.parametrize("case", ["utf8-bom", "duplicate-key", "nan"])
+def test_wheel_sbom_check_parses_the_sbom_strictly(case: str, tmp_path: Path) -> None:
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    _wheel(wheels, "alpha-pkg", "1.0")
+    doc = {**CYCLONEDX_DOC, "components": [
+        {"type": "library", "name": "alpha_pkg", "version": "1.0"}]}
+    sbom = tmp_path / "sbom.json"
+    sbom.write_bytes(json.dumps(doc).encode())
+    assert _helper("wheel-sbom-check", "--dir", wheels, "--sbom", sbom).returncode == 0
+    sbom.write_bytes(_strict_json_violations(doc)[case])
+    result = _helper("wheel-sbom-check", "--dir", wheels, "--sbom", sbom)
+    assert result.returncode != 0
+    assert "wheelhouse SBOM is not strict JSON" in result.stderr
+
+
+def test_sbom_check_applies_the_release_gate_to_standalone_sboms(tmp_path: Path) -> None:
+    good = tmp_path / "sbom_api.json"
+    good.write_bytes(CYCLONEDX)
+    result = _helper("sbom-check", "--sbom", good)
+    assert result.returncode == 0 and "SBOM OK: sbom_api.json" in result.stdout
+    bad: dict[str, bytes] = {
+        **_strict_json_violations(CYCLONEDX_DOC),
+        "spdx": b'{"spdxVersion": "SPDX-2.3"}',
+        "type-newer-than-spec": json.dumps(
+            {**CYCLONEDX_DOC, "specVersion": "1.4", "components": [
+                {"type": "cryptographic-asset", "name": "rsa"}]}).encode(),
+        "spec-1.3": json.dumps({**CYCLONEDX_DOC, "specVersion": "1.3"}).encode(),
+        "trailing-document": CYCLONEDX + b"\n{}",
+    }
+    for case, data in bad.items():
+        path = tmp_path / f"sbom_{case}.json"
+        path.write_bytes(data)
+        result = _helper("sbom-check", "--sbom", good, path)   # one bad file fails the set
+        assert result.returncode != 0, case
+        assert f"sbom_{case}.json" in result.stderr and "SBOM gate FAILED" in result.stderr
+
+
+def test_sbom_check_refuses_an_empty_sbom_unless_allowed(tmp_path: Path) -> None:
+    empty = tmp_path / "sbom_empty.json"
+    empty.write_text(json.dumps({**CYCLONEDX_DOC, "components": []}), encoding="utf-8")
+    result = _helper("sbom-check", "--sbom", empty)
+    assert result.returncode != 0 and "lists no components" in result.stderr
+    assert _helper("sbom-check", "--sbom", empty, "--allow-empty").returncode == 0
+
+
 def test_exporter_scans_wheel_metadata_and_checks_sbom_completeness() -> None:
     text = (DEPLOY / "export_airgap.ps1").read_text(encoding="utf-8")
     assert "$Helper wheel-metadata --dir $WheelsDir" in text
@@ -1945,7 +2034,7 @@ def test_exporter_cannot_skip_sboms_and_does_not_ship_its_own_verifier() -> None
     assert 'Copy-Item -LiteralPath (Join-Path $DeployDir "scripts/airgap_bundle.py")' not in text
 
 
-@pytest.mark.skipif(PWSH is None, reason="no pwsh")
+@needs_pwsh
 def test_export_dry_run_leaves_no_temp_files(tmp_path: Path) -> None:
     release = Release(tmp_path)
     lock = tmp_path / "images.lock.json"

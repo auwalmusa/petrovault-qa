@@ -2212,15 +2212,18 @@ def test_helm_enabled_render_has_one_pre_rollback_downgrade_job() -> None:
 
 
 @needs_helm
-@pytest.mark.parametrize(("extra", "message"), [
-    (["--set", "migrations.rollbackHook.enabled=true"], "rollbackHook.image.digest"),
+@pytest.mark.parametrize(("extra", "messages"), [
+    (["--set", "migrations.rollbackHook.enabled=true"], ("rollbackHook.image.digest",)),
+    # schema (pattern) failure: older Helm names the field dotted, newer Helm (as on the
+    # GitHub runners) reports it as a JSON Pointer
     (["--set", "migrations.rollbackHook.enabled=true",
-      "--set", "migrations.rollbackHook.image.digest=latest"], "rollbackHook.image.digest"),
-    (["--set", "migration.rollbackHook.enabled=true"], "migration"),
-    (["--set", "migrations.rollbackHook.enabeld=true"], "enabeld"),
+      "--set", "migrations.rollbackHook.image.digest=latest"],
+     ("rollbackHook.image.digest", "/migrations/rollbackHook/image/digest")),
+    (["--set", "migration.rollbackHook.enabled=true"], ("migration",)),
+    (["--set", "migrations.rollbackHook.enabeld=true"], ("enabeld",)),
 ], ids=["no-digest", "tag-digest", "singular-key-typo", "field-typo"])
 def test_helm_rollback_hook_misconfiguration_fails_closed(extra: list[str],
-                                                          message: str) -> None:
+                                                          messages: tuple[str, ...]) -> None:
     result = _helm("template", "pv", "{chart}", "-f", "{ci}", *extra)
     assert result.returncode != 0
-    assert message in result.stderr, result.stderr
+    assert any(message in result.stderr for message in messages), result.stderr

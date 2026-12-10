@@ -107,6 +107,18 @@ def _env(value: str, job: str) -> str:
     return re.sub(r"\$\{\{\s*env\.([A-Z_]+)\s*\}\}", sub, value)
 
 
+def _step_pins(var: str, job: str | None = None) -> list[str]:
+    """``var`` as pinned on each step whose script uses ``$var`` (asserts it is step-local)."""
+    pins = []
+    for name, step in _steps(job):
+        if re.search(rf"\${var}\b|\$\{{{var}\}}", str(step.get("run", ""))):
+            value = step.get("env", {}).get(var)
+            assert value, f"{name}/{step.get('name')}: ${var} used without a step-level pin"
+            pins.append(str(value))
+    assert pins, f"no step uses ${var}"
+    return pins
+
+
 # ------------------------------------------------------- (a) structure and triggers
 
 
@@ -321,8 +333,28 @@ def test_helm_lint_strict_runs_with_defaults_and_rollback_hook() -> None:
     assert any("rollbackHook.enabled=true" not in run for run in lints)
     assert any("migrations.rollbackHook.enabled=true" in run
                and "migrations.rollbackHook.image.digest=" in run for run in lints)
-    assert re.match(r"^alpine/helm:[0-9.]+@sha256:[0-9a-f]{64}$", WORKFLOW["env"]["HELM_IMAGE"])
+    for pin in _step_pins("HELM_IMAGE", job):
+        assert re.match(r"^alpine/helm:[0-9.]+@sha256:[0-9a-f]{64}$", pin), pin
     assert all("--network none" in run for run in lints)
+
+
+@pytest.mark.parametrize("path", ALL_WORKFLOWS, ids=lambda p: p.name)
+def test_no_image_variable_leaks_from_workflow_or_job_env(path: Path) -> None:
+    """`*_IMAGE` pins stay on the steps that run them: a workflow- or job-level HELM_IMAGE
+    leaks into pytest, where install_airgap.sh rejects ambient image overrides."""
+    workflow = _load(path)
+    leaked = [k for k in workflow.get("env", {}) if str(k).endswith("_IMAGE")]
+    assert not leaked, f"{path.name}: workflow-level env defines {leaked}"
+    for name, job in workflow["jobs"].items():
+        leaked = [k for k in job.get("env", {}) if str(k).endswith("_IMAGE")]
+        assert not leaked, f"{path.name}/{name}: job-level env defines {leaked}"
+
+
+def test_image_pins_never_reach_pytest_steps() -> None:
+    for name, step in _steps():
+        if re.search(r"\bpytest\b", str(step.get("run", ""))):
+            leaked = [k for k in step.get("env", {}) if str(k).endswith("_IMAGE")]
+            assert not leaked, f"{name}/{step.get('name')}: {leaked} set on a pytest step"
 
 
 def test_deploy_job_runs_deploy_tests_and_protected_path_guard() -> None:
@@ -366,7 +398,11 @@ def test_cyclonedx_sboms_are_generated_validated_and_uploaded() -> None:
     runs = _runs(job)
     assert runs.count("cyclonedx-json=") >= 2               # images + wheelhouse
     assert "$SYFT_IMAGE" in runs and "--network none" in runs
-    assert re.match(r"^anchore/syft@sha256:[0-9a-f]{64}$", WORKFLOW["env"]["SYFT_IMAGE"])
+    syft = _step_pins("SYFT_IMAGE", job)
+    assert len(syft) >= 2                                   # images + wheelhouse steps
+    for pin in syft:
+        assert re.match(r"^anchore/syft@sha256:[0-9a-f]{64}$", pin), pin
+    assert len(set(syft)) == 1, f"SYFT_IMAGE pins diverge: {sorted(set(syft))}"
     assert "airgap_bundle.py wheel-sbom-check" in runs
     steps = [s for _, s in _steps(job)]
     gate = next(i for i, s in enumerate(steps)
@@ -377,6 +413,27 @@ def test_cyclonedx_sboms_are_generated_validated_and_uploaded() -> None:
     assert upload > gate
     assert "steps.sbom_gate.outcome == 'success'" in str(steps[upload].get("if", ""))
     assert steps[gate].get("id") == "sbom_gate"
+
+
+def test_container_job_keeps_runner_disk_usage_bounded() -> None:
+    """Hosted runners ran out of disk building + scanning four images (`No space left`)."""
+    job = _job_with("docker-compose.build.yml build")
+    steps = [s for _, s in _steps(job)]
+    runs = [str(s.get("run", "")) for s in steps]
+    assert "docker system prune -af" in runs[0] and "sudo rm -rf" in runs[0]
+    for sdk in ("/usr/share/dotnet", "/usr/local/lib/android", "/opt/ghc",
+                "/opt/hostedtoolcache/CodeQL", "/usr/local/share/boost"):
+        assert sdk in runs[0], sdk
+    build = next(i for i, r in enumerate(runs) if "docker-compose.build.yml build" in r)
+    prune = next(i for i, r in enumerate(runs) if "docker builder prune -af" in r)
+    first_scan = next(i for i, s in enumerate(steps)
+                      if str(s.get("uses", "")).startswith("aquasecurity/trivy-action@"))
+    sbom = next(i for i, r in enumerate(runs) if "docker save" in r)
+    assert build < prune < first_scan < sbom
+    assert "df -h /" in runs[prune] and "df -h /" in runs[sbom]
+    # each archive is deleted inside the loop, right after syft scanned it
+    loop = runs[sbom].split("for name in", 1)[1].split("done", 1)[0]
+    assert loop.index("docker save") < loop.index("cyclonedx-json=") < loop.index("rm -f")
 
 
 def test_trivyignore_documents_its_policy() -> None:

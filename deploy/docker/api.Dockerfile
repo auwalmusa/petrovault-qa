@@ -41,9 +41,12 @@ LABEL org.opencontainers.image.title="petrovault-api" \
       org.opencontainers.image.version="${PV_VERSION}" \
       org.opencontainers.image.licenses="Proprietary"
 
+# OS security refresh (T-21 Trivy gate): the pinned base lags its own point/security
+# releases; `apt-get upgrade` updates installed packages only and never adds new ones.
 # libgomp1: OpenMP runtime required by the LightGBM/XGBoost wheels.
 # The package manager, pip/setuptools and setuid/setgid bits are removed afterwards.
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/* \
     && python -m pip uninstall -y pip setuptools wheel \

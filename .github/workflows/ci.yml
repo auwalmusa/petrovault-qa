@@ -4,7 +4,9 @@
 #   * every `uses:` is pinned to a full 40-character commit SHA (resolved with
 #     `git ls-remote`, annotated tags peeled to the commit they point at); the comment
 #     names the release it corresponds to. Governance: backend/tests/test_ci_workflow.py.
-#   * every container image used by a step is digest-pinned (env below).
+#   * every container image used by a step is digest-pinned in that step's own `env:`
+#     (HELM_IMAGE, SYFT_IMAGE). No `*_IMAGE` variable lives in workflow- or job-level
+#     env: it would leak into pytest, where install_airgap.sh rejects ambient overrides.
 #   * the token is read-only (`contents: read`); no job is granted more. Trivy SARIF/JSON
 #     reports and SBOMs are uploaded as workflow artifacts, not to code scanning.
 #   * Trivy: aquasecurity/trivy-action v0.36.0 (post-compromise release; bundles
@@ -34,8 +36,6 @@ env:
   NODE_VERSION: "22"                     # matches deploy/docker/frontend.Dockerfile
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PIP_NO_INPUT: "1"
-  HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
-  SYFT_IMAGE: anchore/syft@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a  # v1.57.2, as export_airgap.ps1
   TRIVY_VERSION: v0.70.0
   ROLLBACK_DIGEST: sha256:5555555555555555555555555555555555555555555555555555555555555555
 
@@ -183,16 +183,22 @@ jobs:
       - name: Pull digest-pinned Helm image
         # The deploy tests look the image up as alpine/helm:3.17.3; the tag is applied
         # locally to exactly the pinned digest.
+        env:
+          HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
         run: |
           docker pull "$HELM_IMAGE"
           docker tag "$HELM_IMAGE" alpine/helm:3.17.3
 
       - name: helm lint --strict (defaults)
+        env:
+          HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
         run: >-
           docker run --rm --network none -v "$PWD/deploy/helm:/charts:ro" -w /charts "$HELM_IMAGE"
           lint petrovault-qa -f petrovault-qa/ci/test-values.yaml --strict
 
       - name: helm lint --strict (rollback hook enabled)
+        env:
+          HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
         run: >-
           docker run --rm --network none -v "$PWD/deploy/helm:/charts:ro" -w /charts "$HELM_IMAGE"
           lint petrovault-qa -f petrovault-qa/ci/test-values.yaml --strict
@@ -259,6 +265,16 @@ jobs:
       PV_VERSION: ci-${{ github.sha }}
       REPORTS: ${{ github.workspace }}/ci-reports
     steps:
+      # The hosted runner's root volume cannot hold four production images, their
+      # BuildKit cache and the SBOM archives at once (`No space left on device`).
+      - name: Free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af
+          df -h /
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -286,6 +302,12 @@ jobs:
 
       - name: Build production images (T-20 Dockerfiles)
         run: docker compose -f deploy/docker-compose.build.yml build
+
+      - name: Reclaim BuildKit build cache
+        # the built images stay tagged; only the intermediate layer cache is dropped
+        run: |
+          docker builder prune -af
+          df -h /
 
       - name: List built images
         run: |
@@ -385,10 +407,13 @@ jobs:
       # baked into the worker image, scanned through its extracted dist-info METADATA.
       - name: Generate CycloneDX SBOMs (images)
         if: ${{ !cancelled() }}
+        env:
+          SYFT_IMAGE: anchore/syft@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a  # v1.57.2, as export_airgap.ps1
         run: |
           images="$RUNNER_TEMP/images"
           mkdir -p "$images" "$REPORTS/sbom"
           docker pull --quiet "$SYFT_IMAGE"
+          # one multi-GB archive on disk at a time: save, scan, delete, next
           for name in api worker frontend minio-bootstrap; do
             docker save "petrovault/$name:$PV_VERSION" -o "$images/$name.tar"
             docker run --rm --network none -v "$images:/in:ro" -v "$REPORTS/sbom:/out" \
@@ -396,9 +421,12 @@ jobs:
               -o "cyclonedx-json=/out/sbom_petrovault_$name.json" -q
             rm -f "$images/$name.tar"
           done
+          df -h /
 
       - name: Generate CycloneDX SBOM (wheelhouse) and check completeness
         if: ${{ !cancelled() }}
+        env:
+          SYFT_IMAGE: anchore/syft@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a  # v1.57.2, as export_airgap.ps1
         run: |
           wheels="$RUNNER_TEMP/wheelhouse"
           scan="$RUNNER_TEMP/wheel-scan"

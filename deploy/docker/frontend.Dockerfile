@@ -10,7 +10,7 @@
 #   writable paths under /tmp (tmpfs), /api/* reverse-proxied to the API service.
 
 ARG NODE_IMAGE=node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694
-ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8
+ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
 
 # ---------------------------------------------------------------------------- build
 FROM ${NODE_IMAGE} AS build
@@ -30,8 +30,22 @@ LABEL org.opencontainers.image.title="petrovault-frontend" \
       org.opencontainers.image.version="${PV_VERSION}" \
       org.opencontainers.image.licenses="Proprietary"
 
+# OS security refresh (T-21 Trivy gate): the pinned base lags its own repositories.
+# * drop the dynamic modules nginx.conf never loads (they alone pull in libxml2,
+#   libxslt, gd, tiff, geoip and njs);
+# * `apk upgrade` the remaining Alpine packages (installed packages only);
+# * move nginx to the current nginx.org stable build. The repository is tag-pinned
+#   (@nginx) so apk can never substitute Alpine's differently packaged nginx; its
+#   signing key ships in the base image. The line stays so /etc/apk/world resolves.
 USER 0
-RUN rm -f /etc/nginx/conf.d/*.conf /docker-entrypoint.d/10-listen-on-ipv6-by-default.sh \
+RUN apk del --no-cache nginx-module-geoip nginx-module-image-filter nginx-module-njs \
+        nginx-module-xslt \
+    && apk upgrade --no-cache \
+    && echo "@nginx https://nginx.org/packages/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main" \
+        >> /etc/apk/repositories \
+    && apk add --no-cache --upgrade 'nginx@nginx~1.30' \
+    && rm -f /etc/nginx/conf.d/* /etc/nginx/*.apk-new \
+        /docker-entrypoint.d/10-listen-on-ipv6-by-default.sh \
     && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && install -d -o root -g root -m 0555 /etc/nginx/templates
 # A COPY --chmod also applies to directories it creates: parents must exist first.

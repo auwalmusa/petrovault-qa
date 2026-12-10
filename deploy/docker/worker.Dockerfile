@@ -41,7 +41,9 @@ LABEL org.opencontainers.image.title="petrovault-worker" \
       org.opencontainers.image.version="${PV_VERSION}" \
       org.opencontainers.image.licenses="Proprietary"
 
+# OS security refresh as in api.Dockerfile (installed packages only, never new ones).
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/* \
     && python -m pip uninstall -y pip setuptools wheel \

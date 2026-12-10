@@ -1,6 +1,9 @@
 field_packs/**/*.las -text
 field_packs/**/manifest.json -text
 docs/openapi.json text eol=lf
+# T-22: architecture/security/OSDU docs are checked byte-for-byte (LF) by test_docs_integrity.py
+docs/*.md text eol=lf
+README.md text eol=lf
 papers/artifacts/** -text
 # T-20: files copied into Linux images / mounted into containers must keep LF endings
 # (core.autocrlf=true checkouts on Windows would otherwise break shebangs and configs).

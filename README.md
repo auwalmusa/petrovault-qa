@@ -1,4 +1,7 @@
-# PetroVault-QA
+﻿# PetroVault-QA
+
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25076662.svg)](https://doi.org/10.5281/zenodo.25076662)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-petrovault--qa.netlify.app-0F766E)](https://petrovault-qa.netlify.app)
 
 Air-gap-ready quality assurance for well-log machine learning: LAS/CSV curve QC, a
 target-leakage firewall, blind-well cross-validation with conformal prediction intervals,

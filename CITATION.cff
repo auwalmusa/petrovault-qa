@@ -1,0 +1,18 @@
+﻿cff-version: 1.2.0
+message: "If you use PetroVault-QA in research, assurance, or technical evaluation, please cite it using the metadata from this file."
+type: software
+title: "PetroVault-QA: Air-Gapped Petrophysical Assurance & Red-Team QA Workbench"
+version: "1.0.0"
+date-released: "2026-12-11"
+license: MIT
+repository-code: "https://github.com/auwalmusa/petrovault-qa"
+authors:
+  - family-names: "Musa"
+    given-names: "Auwal"
+keywords:
+  - petrophysics
+  - well-log-qa
+  - machine-learning-assurance
+  - air-gapped-deployment
+  - audit-ledger
+  - shap

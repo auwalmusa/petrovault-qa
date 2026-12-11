@@ -1,3 +1,5 @@
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { hexToBytes } from "@noble/hashes/utils.js";
 import { zipSync } from "fflate";
 import type { components } from "../api/schema";
 import { isRecord, WorkbenchError } from "../api/workbench";
@@ -18,7 +20,7 @@ function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
 
 // RFC 8785 uses ECMAScript primitive serialization and UTF-16 key order.
 // Emit members directly so numerically named keys follow the same sort.
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   if (value === null || typeof value === "boolean") return JSON.stringify(value);
   if (typeof value === "string" && !/[\uD800-\uDFFF]/u.test(value)) return JSON.stringify(value);
   if (typeof value === "number" && Number.isFinite(value)) return JSON.stringify(value);
@@ -29,19 +31,29 @@ function canonicalJson(value: unknown): string {
   throw new WorkbenchError("The certificate contains data that cannot be canonicalized.");
 }
 
-export async function readCertificateKey(input: string) {
+// RFC 8410 SubjectPublicKeyInfo prefix for Ed25519 with a 32-byte key and absent parameters.
+const ed25519Spki = hexToBytes("302a300506032b6570032100");
+
+export function readCertificateKey(input: string) {
   const pem = /^-----BEGIN PUBLIC KEY-----\s+([A-Za-z0-9+/=\s]+)\s+-----END PUBLIC KEY-----$/.exec(input.trim());
   try {
-    const key = pem?.[1];
-    return await crypto.subtle.importKey(
-      key ? "spki" : "raw", decodeBase64(key ?? input), "Ed25519", false, ["verify"],
-    );
+    const encoded = decodeBase64(pem?.[1] ?? input);
+    if (pem && (encoded.length !== ed25519Spki.length + 32 || !ed25519Spki.every((byte, index) => encoded[index] === byte))) {
+      throw new Error("Invalid Ed25519 SPKI encoding");
+    }
+    const key = pem ? encoded.subarray(ed25519Spki.length) : encoded;
+    if (ed25519.Point.fromBytes(key, false).isSmallOrder()) throw new Error("Invalid Ed25519 public point");
+    return key;
   } catch {
     throw new WorkbenchError("Enter a valid Ed25519 public key in SPKI PEM or raw base64 format.");
   }
 }
 
-export async function verifyCertificate(certificate: Record<string, unknown>, key: CryptoKey, experimentId: string) {
+export function verifySignedJson(signature: Uint8Array, key: Uint8Array, body: unknown) {
+  return ed25519.verify(signature, new TextEncoder().encode(canonicalJson(body)), key, { zip215: false });
+}
+
+export function verifyCertificate(certificate: Record<string, unknown>, key: Uint8Array, experimentId: string) {
   const { signature, ...body } = certificate;
   if (body.signature_algorithm !== "Ed25519") {
     throw new WorkbenchError("This certificate does not provide an Ed25519 JSON signature.");
@@ -56,7 +68,7 @@ export async function verifyCertificate(certificate: Record<string, unknown>, ke
     throw new WorkbenchError("The certificate signature has invalid encoding.");
   }
   if (bytes.length !== 64) throw new WorkbenchError("The certificate signature has an invalid length.");
-  const valid = await crypto.subtle.verify("Ed25519", key, bytes, new TextEncoder().encode(canonicalJson(body)));
+  const valid = verifySignedJson(bytes, key, body);
   return { valid, keyId: body.signing_key_id };
 }
 

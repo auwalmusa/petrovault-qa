@@ -2,34 +2,25 @@ import { FileUp, RefreshCw, ShieldCheck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent, SubmitEvent } from "react";
 import type { components } from "../api/schema";
-import { finiteNumber, jobNotice, requestNotice, requireData, strings, useApiTask, uuidPattern, wellPattern } from "../api/workbench";
+import { newRequestId } from "../api/requestId";
+import { finiteNumber, jobNotice, requestNotice, requireData, strings, useApiTask } from "../api/workbench";
 import type { Notice } from "../api/workbench";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { LiveResourceField } from "../components/LiveResourceField";
 import { useSession } from "../session/context";
+import { experimentWells } from "../session/liveCatalog";
+import { gradeMeaning, readGrade } from "../workspaces/demoData";
 
 const maxUploadBytes = 100 * 1024 * 1024;
 type IngestAccepted = components["schemas"]["IngestAccepted"];
 type IngestJob = components["schemas"]["IngestJobResponse"];
 type Experiment = components["schemas"]["ExperimentResponse"];
 
-const gradeMeaning = {
-  A: "Full production use",
-  B: "Production with monitoring",
-  C: "Research and validation only",
-  D: "Training and production certification blocked",
-};
-
-function gradeDescription(grade: string | undefined) {
-  if (grade === "A" || grade === "B" || grade === "C" || grade === "D") return gradeMeaning[grade];
-  return null;
-}
-
 export function QaInspectorPage() {
-  const { api, partitionId } = useSession();
+  const { api, partitionId, rememberWells, rememberExperiments, selectWell, selectExperiment } = useSession();
   const upload = useApiTask();
   const assuranceTask = useApiTask();
   const keyRef = useRef<string | null>(null);
-  const [wellId, setWellId] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [fileError, setFileError] = useState<Notice | null>(null);
@@ -101,8 +92,9 @@ export function QaInspectorPage() {
 
   function submitUpload(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!partitionId || !file) return;
-    const key = keyRef.current ?? crypto.randomUUID();
+    const wellId = new FormData(event.currentTarget).get("wellId");
+    if (!partitionId || !file || typeof wellId !== "string" || !wellId) return;
+    const key = keyRef.current ?? newRequestId();
     keyRef.current = key;
     setIdempotencyKey(key);
     void upload.run(async (signal) => {
@@ -118,6 +110,8 @@ export function QaInspectorPage() {
         signal,
       })).data);
       if (signal.aborted) return;
+      rememberWells([{ id: result.well_id, label: result.well_id }]);
+      selectWell(result.well_id);
       setJob(null);
       setPollError(null);
       setAccepted(result);
@@ -128,20 +122,25 @@ export function QaInspectorPage() {
     event.preventDefault();
     if (!partitionId) return;
     const id = new FormData(event.currentTarget).get("experimentId");
-    if (typeof id !== "string") return;
+    if (typeof id !== "string" || !id) return;
     void assuranceTask.run(async (signal) => {
       setExperiment(null);
       const result = requireData((await api.GET("/api/v1/experiments/{experiment_id}", {
         params: { path: { experiment_id: id } }, signal,
       })).data);
-      if (!signal.aborted) setExperiment(result);
+      if (signal.aborted) return;
+      rememberExperiments([result]);
+      rememberWells(experimentWells(result));
+      selectExperiment(result.id, result.experiment_name);
+      setExperiment(result);
     });
   }
 
   const validation = job?.validation;
   const status = job?.status ?? accepted?.status;
   const assurance = experiment?.assurance;
-  const grade = gradeDescription(assurance?.data_grade);
+  const gradeCode = readGrade(assurance?.data_grade);
+  const grade = gradeCode ? gradeMeaning[gradeCode] : null;
   const gradeColor = assurance?.data_grade === "D" ? "badge-danger"
     : assurance?.data_grade === "C" ? "badge-caution" : grade ? "badge-live" : "";
   const severeWashouts = finiteNumber(assurance?.flags.severe_washout_intervals);
@@ -157,12 +156,7 @@ export function QaInspectorPage() {
           <p className="panel-description">Submit one LAS file for an existing well.</p>
           {!partitionId && <p className="notice mt-4">Set a workbench session to upload and inspect live results.</p>}
           <form onSubmit={submitUpload} className="mt-5 grid gap-4">
-            <label className="field">
-              Well ID
-              <input className="session-input" name="wellId" value={wellId} pattern={wellPattern}
-                placeholder="WELL-001" required disabled={upload.busy}
-                onChange={(event) => { setWellId(event.target.value); resetKey(); }} />
-            </label>
+            <LiveResourceField kind="well" name="wellId" disabled={upload.busy} onChange={resetKey} />
             <label className="drop-zone" data-dragging={dragging} data-testid="las-drop-zone"
               onDragOver={(event) => { event.preventDefault(); if (!upload.busy) setDragging(true); }}
               onDragLeave={() => { setDragging(false); }} onDrop={dropFile}>
@@ -244,10 +238,8 @@ export function QaInspectorPage() {
         </div>
         <p className="panel-description">Load an experiment to inspect its assurance grade and washout findings.</p>
         <form onSubmit={loadAssurance} className="inline-form mt-4">
-          <label className="field">
-            Assurance experiment ID
-            <input className="session-input" name="experimentId" pattern={uuidPattern} required disabled={assuranceTask.busy} />
-          </label>
+          <LiveResourceField kind="experiment" label="Assurance experiment" manualLabel="Assurance experiment ID"
+            name="experimentId" disabled={assuranceTask.busy} />
           <button className="button button-secondary" type="submit" disabled={!partitionId || assuranceTask.busy}>
             {assuranceTask.busy ? "Loading…" : "Load assurance"}
           </button>

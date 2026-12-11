@@ -16,12 +16,12 @@ export const workspaces: readonly Workspace[] = [
     path: defaultWorkspace,
     label: "Upload & QA",
     title: "LAS Upload & Red-Team QA Inspector",
-    description: "Upload curve data for a well and inspect validation results before it enters an experiment.",
+    description: "Inspect curve provenance, borehole quality and the preflight assurance gate before training.",
     icon: FileUp,
   },
   {
     path: "/well-logs",
-    label: "Well logs",
+    label: "Well Logs",
     title: "Multi-Track Well-Log Viewer",
     description: "Inspect well curves and model predictions on synchronized vertical depth tracks.",
     icon: Waves,
@@ -35,7 +35,7 @@ export const workspaces: readonly Workspace[] = [
   },
   {
     path: "/audit",
-    label: "Audit & exports",
+    label: "Audit & Exports",
     title: "Audit Ledger & PDF/Script Export",
     description: "Inspect the partition audit chain and export eligible assurance artifacts.",
     icon: ScrollText,

@@ -1,6 +1,7 @@
 import createClient from "openapi-fetch";
 import type { ClientOptions, Middleware } from "openapi-fetch";
 import type { components, paths } from "./schema";
+import { newRequestId } from "./requestId";
 
 export interface ApiSession {
   readonly accessToken: string;
@@ -112,7 +113,7 @@ export function createApiClient(
       }
 
       if (!request.headers.has("X-Request-ID")) {
-        request.headers.set("X-Request-ID", crypto.randomUUID());
+        request.headers.set("X-Request-ID", newRequestId());
       }
 
       const idempotencyKey = request.headers.get("Idempotency-Key");

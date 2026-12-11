@@ -2,11 +2,13 @@ import { Info } from "lucide-react";
 import { useState } from "react";
 import type { SubmitEvent } from "react";
 import type { components } from "../api/schema";
-import { asArray, finiteNumber, isRecord, requireData, useApiTask, uuidPattern, wellPattern, WorkbenchError } from "../api/workbench";
+import { asArray, finiteNumber, isRecord, requireData, useApiTask, WorkbenchError } from "../api/workbench";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { LiveResourceField } from "../components/LiveResourceField";
 import { ShapBeeswarm, ShapImportance } from "../components/ShapCharts";
 import type { FeatureImportance } from "../components/ShapCharts";
 import { useSession } from "../session/context";
+import { experimentWells } from "../session/liveCatalog";
 
 type Experiment = components["schemas"]["ExperimentResponse"];
 interface ScopeMetrics {
@@ -107,7 +109,7 @@ function RunDetails({ experiment }: { experiment: Experiment }) {
 }
 
 export function CvShapComparatorPage() {
-  const { api, partitionId } = useSession();
+  const { api, partitionId, rememberExperiments, rememberWells, selectExperiment, selectWell } = useSession();
   const compare = useApiTask();
   const globalShap = useApiTask();
   const wellShap = useApiTask();
@@ -117,6 +119,7 @@ export function CvShapComparatorPage() {
   const [swarm, setSwarm] = useState<Swarm | null>(null);
 
   function loadGlobal(experiment: Experiment) {
+    selectExperiment(experiment.id, experiment.experiment_name);
     void globalShap.run(async (signal) => {
       setShapRun(experiment);
       setSummary(null);
@@ -135,7 +138,7 @@ export function CvShapComparatorPage() {
     const form = new FormData(event.currentTarget);
     const a = form.get("rowId");
     const b = form.get("blindId");
-    if (typeof a !== "string" || typeof b !== "string") return;
+    if (typeof a !== "string" || !a || typeof b !== "string" || !b) return;
 
     void compare.run(async (signal) => {
       setComparison(null);
@@ -149,6 +152,8 @@ export function CvShapComparatorPage() {
       })).data);
       const [row, blind] = await Promise.all([get(a), get(b)]);
       if (signal.aborted) return;
+      rememberExperiments([row, blind]);
+      rememberWells([...experimentWells(row), ...experimentWells(blind)]);
       if (row.protocol !== "A" || blind.protocol !== "B") {
         throw new WorkbenchError("Enter a Protocol A experiment for Row-CV and a Protocol B experiment for Blind-Well.");
       }
@@ -163,13 +168,16 @@ export function CvShapComparatorPage() {
   function loadSwarm(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const well = new FormData(event.currentTarget).get("shapWell");
-    if (!shapRun || !summary || typeof well !== "string") return;
+    if (!shapRun || !summary || typeof well !== "string" || !well) return;
     void wellShap.run(async (signal) => {
       setSwarm(null);
       const response = requireData((await api.GET("/api/v1/experiments/{experiment_id}/shap", {
         params: { path: { experiment_id: shapRun.id }, query: { scope: "well", well_id: well } }, signal,
       })).data);
-      if (!signal.aborted) setSwarm(readSwarm(response.shap_values, well, summary.features));
+      if (signal.aborted) return;
+      rememberWells([{ id: well, label: well }]);
+      selectWell(well);
+      setSwarm(readSwarm(response.shap_values, well, summary.features));
     });
   }
 
@@ -186,18 +194,12 @@ export function CvShapComparatorPage() {
       <section className="workspace-panel panel-body" aria-labelledby="comparison-heading">
         <h2 id="comparison-heading" className="panel-heading">Dual-Protocol CV</h2>
         <p className="panel-description">
-          {partitionId ? "Enter completed experiments from the same input dataset and model configuration to compare pooled out-of-fold results."
+          {partitionId ? "Select completed experiments from the same input dataset and model configuration to compare pooled out-of-fold results."
             : "Set a workbench session to compare completed experiments."}
         </p>
         <form onSubmit={compareRuns} className="inline-form mt-4">
-          <label className="field">
-            Row-CV experiment ID
-            <input className="session-input" name="rowId" pattern={uuidPattern} required disabled={busy} />
-          </label>
-          <label className="field">
-            Blind-Well experiment ID
-            <input className="session-input" name="blindId" pattern={uuidPattern} required disabled={busy} />
-          </label>
+          <LiveResourceField kind="experiment" protocol="A" name="rowId" label="Row-CV experiment" manualLabel="Row-CV experiment ID" disabled={busy} />
+          <LiveResourceField kind="experiment" protocol="B" name="blindId" label="Blind-Well experiment" manualLabel="Blind-Well experiment ID" disabled={busy} />
           <button className="button button-primary" type="submit" disabled={!partitionId || busy}>
             {compare.busy ? "Comparing…" : "Compare runs"}
           </button>
@@ -273,11 +275,8 @@ export function CvShapComparatorPage() {
               <div className="chart-panel">
                 <h3 className="font-semibold">Per-well SHAP distribution</h3>
                 <form className="inline-form mt-3" onSubmit={loadSwarm}>
-                  <label className="field compact-field">
-                    SHAP well ID
-                    <input className="session-input" name="shapWell" pattern={wellPattern} required disabled={busy}
-                      defaultValue={shapRun?.holdout_well_id ?? ""} />
-                  </label>
+                  <LiveResourceField kind="well" name="shapWell" label="SHAP well" manualLabel="SHAP well ID" compact disabled={busy}
+                    {...(shapRun && experimentWells(shapRun).length > 0 ? { preferred: experimentWells(shapRun) } : {})} />
                   <button className="button button-secondary" type="submit" disabled={busy}>
                     {wellShap.busy ? "Loading…" : "Load well SHAP"}
                   </button>

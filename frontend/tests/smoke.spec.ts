@@ -61,6 +61,12 @@ async function downloadBytes(download: Download) {
   return readFile(await download.path());
 }
 
+async function enterManualId(page: Page, label: string, value: string) {
+  const field = page.locator(".resource-field").filter({ has: page.getByLabel(label, { exact: true }) });
+  await field.getByRole("button", { name: "Enter ID manually" }).click();
+  await field.getByLabel(label, { exact: true }).fill(value);
+}
+
 test("navigates all workspaces and synchronizes SVG track depth", async ({ page }) => {
   const errors: Error[] = [];
   const requests: string[] = [];
@@ -72,8 +78,8 @@ test("navigates all workspaces and synchronizes SVG track depth", async ({ page 
   await expect(page).toHaveURL(/\/ingest$/);
   await expect(page.getByRole("heading", { name: "LAS Upload & Red-Team QA Inspector" })).toBeVisible();
   const nav = page.getByRole("navigation", { name: "Workspaces" });
-  await nav.getByRole("link", { name: "Well logs" }).click();
-  await expect(nav.getByRole("link", { name: "Well logs" })).toHaveAttribute("aria-current", "page");
+  await nav.getByRole("link", { name: "Well Logs" }).click();
+  await expect(nav.getByRole("link", { name: "Well Logs" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "Multi-Track Well-Log Viewer" })).toBeVisible();
   await expect(page.getByText("Fixture preview", { exact: true })).toBeVisible();
   const chart = page.getByTestId("well-log-svg");
@@ -85,7 +91,7 @@ test("navigates all workspaces and synchronizes SVG track depth", async ({ page 
   await expect(crosshair).toBeVisible();
   await expect(crosshair.locator("line")).toHaveCount(2);
   await expect(crosshair.locator("line").first()).toHaveAttribute("x2", "1012");
-  await expect(page.getByTestId("depth-readout")).toHaveText(/2,2\d\d.* m$/);
+  await expect(page.getByTestId("depth-readout")).toHaveText(/1,5\d\d.* m$/);
   const hoveredDepth = await page.getByTestId("depth-readout").textContent();
   await chart.focus();
   await page.keyboard.press("ArrowDown");
@@ -99,7 +105,7 @@ test("navigates all workspaces and synchronizes SVG track depth", async ({ page 
   await expect(chart).toHaveAttribute("data-zoomed", "false");
   await nav.getByRole("link", { name: "CV & SHAP" }).click();
   await expect(page.getByRole("heading", { name: "Row-CV vs Blind-Well & SHAP Comparator" })).toBeVisible();
-  await nav.getByRole("link", { name: "Audit & exports" }).click();
+  await nav.getByRole("link", { name: "Audit & Exports" }).click();
   await expect(page.getByRole("heading", { name: "Audit Ledger & PDF/Script Export" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Hash-chained ledger" })).toBeVisible();
   await nav.getByRole("link", { name: "Upload & QA" }).click();
@@ -161,7 +167,7 @@ test("uploads LAS, reuses a key on retry, polls and loads experiment assurance",
   });
   await page.goto("/ingest");
   await openSession(page);
-  await page.getByLabel("Well ID", { exact: true }).fill(wellId);
+  await enterManualId(page, "Well ID", wellId);
   await page.getByLabel("Choose LAS file").setInputFiles({
     name: "sample.las", mimeType: "application/octet-stream", buffer: Buffer.from("~Version Information\nVERS. 2.0"),
   });
@@ -182,11 +188,13 @@ test("uploads LAS, reuses a key on retry, polls and loads experiment assurance",
   await expect(page.getByText("succeeded", { exact: true })).toBeVisible();
   expect(keys[2]).toMatch(/^[0-9a-f-]{36}$/);
   expect(keys[2]).not.toBe(keys[1]);
-  await page.getByLabel("Assurance experiment ID").fill(blindId);
+  await enterManualId(page, "Assurance experiment ID", blindId);
   await page.getByRole("button", { name: "Load assurance" }).click();
-  await expect(page.getByText("Grade C", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Context and KPIs").getByText("Grade C", { exact: true })).toBeVisible();
   await expect(page.getByText(/Research and validation only/)).toBeVisible();
   await page.reload();
+  await expect(page.getByRole("switch", { name: "Interactive Demo" })).toBeChecked();
+  await page.getByRole("switch", { name: "Interactive Demo" }).click();
   await expect(page.getByText("No active partition")).toBeVisible();
   await expect(page.getByText("Grade unavailable", { exact: true })).toBeVisible();
 });
@@ -206,7 +214,7 @@ test("accepts a dropped LAS and displays an asynchronous leakage failure", async
   });
   await page.goto("/ingest");
   await openSession(page);
-  await page.getByLabel("Well ID", { exact: true }).fill(wellId);
+  await enterManualId(page, "Well ID", wellId);
   const dataTransfer = await page.evaluateHandle(() => {
     const transfer = new DataTransfer();
     transfer.items.add(new File(["~Version"], "dropped.LAS"));
@@ -234,8 +242,8 @@ test("loads live TOC predictions separately from the fixture curves", async ({ p
   });
   await page.goto("/well-logs");
   await openSession(page);
-  await page.getByLabel("Experiment ID", { exact: true }).fill(blindId);
-  await page.getByLabel("Well ID", { exact: true }).fill(wellId);
+  await enterManualId(page, "Experiment ID", blindId);
+  await enterManualId(page, "Well ID", wellId);
   await page.getByLabel("Evaluation set").selectOption("holdout");
   await page.getByRole("button", { name: "Load live TOC" }).click();
   await expect(page.getByText("Live API · TOC")).toBeVisible();
@@ -272,20 +280,24 @@ test("compares pooled CV metrics and renders global and per-well TreeSHAP", asyn
   });
   await page.goto("/experiments");
   await openSession(page);
-  await page.getByLabel("Row-CV experiment ID").fill(rowId);
-  await page.getByLabel("Blind-Well experiment ID").fill(blindId);
+  await enterManualId(page, "Row-CV experiment ID", rowId);
+  await enterManualId(page, "Blind-Well experiment ID", blindId);
   await page.getByRole("button", { name: "Compare runs" }).click();
   const comparison = page.getByRole("table", { name: "Pooled out-of-fold comparison" });
   await expect(comparison.getByRole("row", { name: /R²/ })).toContainText("+0.210");
   await expect(comparison.getByRole("row", { name: /Conformal coverage/ })).toContainText("+7.0 pp");
   await expect(page.getByText("Potential leakage inflation.", { exact: true })).toBeVisible();
   await expect(page.getByRole("img", { name: "TreeSHAP feature importance bars" }).locator("rect")).toHaveCount(2);
-  await page.getByLabel("SHAP well ID").fill(wellId);
+  await page.getByLabel("SHAP well", { exact: true }).selectOption(wellId);
   await page.getByRole("button", { name: "Load well SHAP" }).click();
   await expect(page.getByRole("img", { name: "TreeSHAP per-well beeswarm" }).locator("circle")).toHaveCount(4);
 });
 
 test("checks the audit chain, verifies a certificate signature and downloads both exports", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(crypto, "randomUUID", { value: undefined });
+    Object.defineProperty(crypto, "subtle", { value: undefined });
+  });
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   // Keys are inserted in RFC 8785 order so the test signer is independent of the app.
   const certificate = {
@@ -352,7 +364,7 @@ test("checks the audit chain, verifies a certificate signature and downloads bot
   await page.getByRole("button", { name: "Verify chain" }).click();
   await expect(page.getByText("Chain verified", { exact: true })).toBeVisible();
   await expect(page.getByText("Unanchored tail · 1 record")).toBeVisible();
-  await page.getByLabel("Export experiment ID").fill(blindId);
+  await enterManualId(page, "Export experiment ID", blindId);
   await page.getByLabel("Trusted Ed25519 export public key").fill(publicKey.export({ type: "spki", format: "pem" }).toString());
   await page.getByRole("button", { name: "Verify certificate signature" }).click();
   await expect(page.getByText(/Ed25519 certificate signature verified/)).toBeVisible();
@@ -373,4 +385,95 @@ test("checks the audit chain, verifies a certificate signature and downloads bot
   const zip = unzipSync(await downloadBytes(zipDownload));
   expect(Object.keys(zip).sort()).toEqual([...fileNames].sort());
   expect(Buffer.from(zip["predictor_template.py"] ?? []).toString()).toBe("predictor_template.py");
+});
+
+test("runs all demo workspaces offline and gates Grade D across the selected well", async ({ page, context }) => {
+  const unexpected: string[] = [];
+  await page.addInitScript(() => {
+    Object.defineProperty(crypto, "subtle", { value: undefined });
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== "http://127.0.0.1:4178" || url.pathname.startsWith("/api/")) unexpected.push(request.url());
+  });
+  await page.goto("/");
+  const strip = page.getByLabel("Context and KPIs");
+  await expect(strip).toContainText("nnpc-rti-demo");
+  await expect(strip).toContainText("Grade B");
+  await expect(strip).toContainText("Verified");
+  await context.setOffline(true);
+  await page.getByLabel("Demo well").selectOption("SYN_WELL_GRADE_D_WASHOUT");
+  await expect(strip).toContainText("Grade D");
+  await expect(page.getByText("Severe washout", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Open well logs" }).click();
+  await expect(page.getByTestId("well-log-track")).toHaveCount(5);
+  await expect(page.getByLabel("severe washout interval", { exact: true })).toBeVisible();
+  await expect(page.getByText("90% conformal interval", { exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "CV & SHAP" }).click();
+  await expect(page.getByRole("heading", { name: "Experiment blocked at preflight" })).toBeVisible();
+  await page.getByRole("link", { name: "Audit & Exports" }).click();
+  await expect(page.getByText("Issuance blocked", { exact: true })).toBeVisible();
+  await page.getByLabel("Demo well").selectOption("Theia_1");
+  await expect(strip).toContainText("Goldwyer TOC benchmark");
+  await expect(page.getByText("Signature verified", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Verify chain", exact: true }).click();
+  await expect(page.getByText(/Chain verified again locally/)).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download signed demo certificate" }).click();
+  expect((await download).suggestedFilename()).toBe("demo-certificate-Theia_1.json");
+  await page.getByRole("link", { name: "CV & SHAP" }).click();
+  await expect(page.getByRole("heading", { name: "Blind-Well CV", exact: true })).toBeVisible();
+  const chart = page.getByRole("img", { name: "TreeSHAP feature importance bars" });
+  const initial = await chart.locator("text").allTextContents();
+  await page.getByRole("button", { name: "Row-CV", exact: true }).click();
+  expect(await chart.locator("text").allTextContents()).not.toEqual(initial);
+  expect(unexpected).toEqual([]);
+});
+
+test("discovers named live records and retains their catalog across mode switches", async ({ page }) => {
+  const offsets: number[] = [];
+  await page.route("**/api/v1/audit/ledger?*", async (route) => {
+    assertSession(route);
+    const params = new URL(route.request().url()).searchParams;
+    const type = params.get("resource_type");
+    const offset = Number(params.get("offset"));
+    if (type === "experiment") offsets.push(offset);
+    await route.fulfill({ json: {
+      entries: type === "experiment" && offset === 5 ? [{
+        sequence: 30, event_id: requestId, actor_id: "test-actor", action: "experiment.complete",
+        resource_type: "experiment", resource_id: blindId, payload_hash: hash, prev_hash: previous,
+        record_hash: hash, created_at: timestamp,
+      }] : [],
+      pagination: { total: type === "experiment" ? 30 : 0, limit: 25, offset },
+    } });
+  });
+  await page.route(`**/api/v1/wells/${wellId}`, async (route) => {
+    assertSession(route);
+    await route.fulfill({ json: { id: jobId, tenant_id: partitionId, well_id: wellId, well_name: "Frontier appraisal", created_at: timestamp } });
+  });
+  await page.route(`**/api/v1/experiments/${blindId}`, async (route) => {
+    assertSession(route);
+    await route.fulfill({ json: experiment(blindId, "B") });
+  });
+  await page.goto("/ingest");
+  await openSession(page);
+  await page.getByRole("button", { name: "Session", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Load recent records" }).click();
+  await expect(dialog.getByText(/Found 1 well and 1 experiment/)).toBeVisible();
+  expect(offsets).toEqual([0, 5]);
+  await dialog.getByRole("switch", { name: "Interactive Demo" }).click();
+  await expect(dialog.getByRole("switch", { name: "Interactive Demo" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Close session settings" }).click();
+  await expect(page.getByLabel("Context and KPIs")).toContainText("nnpc-rti-demo");
+  await page.getByRole("switch", { name: "Interactive Demo" }).click();
+  const context = page.getByLabel("Context and KPIs");
+  await expect(context).toContainText(partitionId);
+  await expect(page.getByLabel("Well", { exact: true }).getByRole("option", { name: "Frontier appraisal (WELL-001)" })).toHaveCount(1);
+  await page.getByLabel("Assurance experiment", { exact: true }).selectOption({ label: "Blind-well run" });
+  await page.getByRole("button", { name: "Load assurance" }).click();
+  await expect(context).toContainText("Blind-well run");
+  await expect(context).toContainText("Grade C");
+  await page.getByRole("link", { name: "Well Logs" }).click();
+  await expect(page.getByLabel("Experiment", { exact: true })).toHaveValue(blindId);
 });

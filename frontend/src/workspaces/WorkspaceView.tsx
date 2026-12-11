@@ -1,17 +1,21 @@
 import type { ReactNode } from "react";
 import type { Workspace } from "./routes";
+import { DemoWellPicker } from "../pages/DemoWorkspaces";
+import { useSession } from "../session/context";
 
 export function WorkspaceView({ workspace, children }: { workspace: Workspace; children: ReactNode }) {
   const Icon = workspace.icon;
+  const { mode } = useSession();
 
   return (
-    <article className="mx-auto w-full max-w-6xl">
-      <header className="workspace-header flex items-start gap-4 sm:items-center">
+    <article className="mx-auto w-full max-w-[90rem]">
+      <header className="workspace-header">
         <span className="workspace-icon"><Icon size={24} aria-hidden="true" /></span>
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{workspace.title}</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted sm:text-base">{workspace.description}</p>
+        <div className="min-w-0">
+          <h1>{workspace.title}</h1>
+          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted">{workspace.description}</p>
         </div>
+        {mode === "demo" && <DemoWellPicker />}
       </header>
       {children}
     </article>

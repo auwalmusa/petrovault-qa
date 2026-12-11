@@ -1,9 +1,10 @@
 import { Download, RefreshCw, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SubmitEvent } from "react";
 import type { components } from "../api/schema";
-import { finiteNumber, isRecord, requireData, useApiTask, uuidPattern, WorkbenchError } from "../api/workbench";
+import { finiteNumber, isRecord, requireData, useApiTask, WorkbenchError } from "../api/workbench";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { LiveResourceField } from "../components/LiveResourceField";
 import { useSession } from "../session/context";
 import { downloadFile, readCertificateKey, scriptZip, verifyCertificate } from "../workspaces/auditExports";
 
@@ -65,7 +66,7 @@ function ChainStatus({ result }: { result: Verification }) {
 }
 
 export function AuditLedgerPage() {
-  const { api, partitionId } = useSession();
+  const { api, partitionId, auditState, setAuditState, selectExperiment } = useSession();
   const fetchLedger = useApiTask();
   const verifyChain = useApiTask();
   const exportTask = useApiTask();
@@ -75,6 +76,9 @@ export function AuditLedgerPage() {
   const offset = ledger?.pagination.offset ?? 0;
   const limit = ledger?.pagination.limit ?? pageSize;
   const total = ledger?.pagination.total ?? 0;
+  useEffect(() => () => {
+    setAuditState((previous) => previous === "checking" ? "unchecked" : previous);
+  }, [setAuditState]);
 
   function loadLedger(newOffset: number) {
     if (!partitionId) return;
@@ -90,10 +94,19 @@ export function AuditLedgerPage() {
     if (!partitionId) return;
     void verifyChain.run(async (signal) => {
       setVerification(null);
-      const response = requireData((await api.POST("/api/v1/audit/ledger/verify", {
-        body: { from_sequence: 1, to_sequence: null }, signal,
-      })).data);
-      if (!signal.aborted) setVerification(readVerification(response));
+      setAuditState("checking");
+      try {
+        const response = requireData((await api.POST("/api/v1/audit/ledger/verify", {
+          body: { from_sequence: 1, to_sequence: null }, signal,
+        })).data);
+        if (signal.aborted) return;
+        const result = readVerification(response);
+        setVerification(result);
+        setAuditState(!result.valid ? "failed" : result.scope === "full" ? "verified" : "limited");
+      } catch (cause) {
+        if (!signal.aborted) setAuditState("failed");
+        throw cause;
+      }
     });
   }
 
@@ -104,7 +117,7 @@ export function AuditLedgerPage() {
     const experimentId = form.get("experimentId");
     const key = form.get("publicKey");
     const button = event.nativeEvent.submitter;
-    if (typeof experimentId !== "string" || !(button instanceof HTMLButtonElement)) return;
+    if (typeof experimentId !== "string" || !experimentId || !(button instanceof HTMLButtonElement)) return;
     const experiment_id = experimentId.toLowerCase();
     const path = { experiment_id };
     void exportTask.run(async (signal) => {
@@ -117,6 +130,7 @@ export function AuditLedgerPage() {
         if (pdf.type !== "application/pdf" || pdf.size === 0) {
           throw new WorkbenchError("The API did not return a PDF certificate.");
         }
+        selectExperiment(experiment_id);
         downloadFile(pdf, `certificate-${experiment_id}.pdf`);
         setExportStatus({ message: "PDF certificate downloaded.", valid: true });
       } else if (button.value === "script") {
@@ -126,12 +140,13 @@ export function AuditLedgerPage() {
         if (signal.aborted) return;
         if (bundle.experiment_id !== experiment_id) throw new WorkbenchError("The bundle belongs to a different experiment.");
         downloadFile(scriptZip(bundle), `prediction-parity-${experiment_id}.zip`);
+        selectExperiment(experiment_id);
         setExportStatus({ message: "Signed prediction-parity bundle downloaded.", valid: true });
       } else if (button.value === "verify") {
         if (typeof key !== "string" || !key.trim()) {
           throw new WorkbenchError("Enter the trusted Ed25519 export public key to verify the certificate.");
         }
-        const publicKey = await readCertificateKey(key);
+        const publicKey = readCertificateKey(key);
         if (signal.aborted) return;
         const data = requireData((await api.GET("/api/v1/experiments/{experiment_id}/export/certificate", {
           params: { path, query: { format: "json" } }, signal,
@@ -139,8 +154,9 @@ export function AuditLedgerPage() {
         if (!isRecord(data) || !isRecord(data.certificate)) {
           throw new WorkbenchError("The API did not return certificate JSON.");
         }
-        const result = await verifyCertificate(data.certificate, publicKey, experiment_id);
+        const result = verifyCertificate(data.certificate, publicKey, experiment_id);
         signal.throwIfAborted();
+        if (result.valid) selectExperiment(experiment_id);
         setExportStatus({
           valid: result.valid,
           message: result.valid
@@ -174,7 +190,10 @@ export function AuditLedgerPage() {
         <ErrorBanner error={fetchLedger.error} />
         <ErrorBanner error={verifyChain.error} />
         {verification ? <ChainStatus result={verification} />
-          : <p className="mt-4"><span className="badge">Chain unverified</span></p>}
+          : <p className="mt-4"><span className="badge">{
+            auditState === "verified" ? "Last check verified" : auditState === "limited" ? "Last check had limited scope"
+              : auditState === "checking" ? "Verifying chain" : auditState === "failed" ? "Last check failed" : "Chain unverified"
+          }</span></p>}
         <div className="table-scroll mt-4">
           <table className="workbench-table ledger-table" aria-label="Hash-chained ledger">
             <thead><tr>
@@ -224,11 +243,8 @@ export function AuditLedgerPage() {
         <h2 id="exports-heading" className="panel-heading">Experiment exports</h2>
         <p className="panel-description">Download an assurance certificate or the signed predictor bundle with its synthetic parity fixture.</p>
         <form onSubmit={runExport} className="mt-4 grid gap-4">
-          <label className="field max-w-lg">
-            Export experiment ID
-            <input className="session-input" name="experimentId" pattern={uuidPattern} required disabled={exportTask.busy}
-              onChange={() => { setExportStatus(null); exportTask.clearError(); }} />
-          </label>
+          <div className="max-w-lg"><LiveResourceField kind="experiment" name="experimentId" label="Export experiment" manualLabel="Export experiment ID"
+            disabled={exportTask.busy} onChange={() => { setExportStatus(null); exportTask.clearError(); }} /></div>
           <div className="flex flex-wrap gap-2">
             <button type="submit" value="pdf" className="button button-primary" disabled={!partitionId || exportTask.busy}>
               <Download size={16} aria-hidden="true" /> Download PDF certificate

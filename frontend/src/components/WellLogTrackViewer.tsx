@@ -4,6 +4,8 @@ import type { KeyboardEvent, PointerEvent } from "react";
 import type { LogSample, TocSample } from "../workspaces/wellLogFixture";
 
 interface DepthSample { depth: number }
+interface MeasuredSample extends DepthSample { measured: number }
+interface LogAlert { from: number; to: number; severity: "minor" | "severe" }
 type DepthRange = readonly [number, number];
 type Point = readonly [number, number];
 interface Curve {
@@ -25,6 +27,7 @@ const plotHeight = 554;
 const depthWidth = 82;
 const trackWidth = 186;
 const noLogs: readonly LogSample[] = [];
+const noMeasured: readonly MeasuredSample[] = [];
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const depthFormat = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
 const linear = (from: number, to: number) => (value: number) => (value - from) / (to - from);
@@ -36,7 +39,7 @@ function line<T extends DepthSample>(
   return { name, color, scale, dashed, values: rows.map((row) => [read(row), row.depth]) };
 }
 
-function getTracks(logs: readonly LogSample[], toc: readonly TocSample[]): Track[] {
+function getTracks(logs: readonly LogSample[], toc: readonly TocSample[], measured: readonly MeasuredSample[]): Track[] {
   const rhob = linear(1.9, 2.9);
   const nphi = linear(0.5, -0.1);
   const tracks: Track[] = logs.length ? [
@@ -57,11 +60,13 @@ function getTracks(logs: readonly LogSample[], toc: readonly TocSample[]): Track
     min = Math.min(min, Math.floor(Math.min(row.lower, row.measured, row.prediction)));
     max = Math.max(max, Math.ceil(Math.max(row.upper, row.measured, row.prediction)));
   }
+  for (const row of measured) max = Math.max(max, Math.ceil(row.measured));
   const tocScale = linear(min, max);
-  tracks.push({ title: "TOC", scale: `${String(min)} – ${String(max)} wt%`, curves: [
-    line(toc, (row) => row.measured, "Measured", "#f1f9f5", tocScale),
+  const measuredCurve = line(toc.length ? toc : measured, (row) => row.measured, "Measured", "#f1f9f5", tocScale);
+  tracks.push({ title: "TOC", scale: `${String(min)} – ${String(max)} wt%`, curves: toc.length ? [
+    measuredCurve,
     line(toc, (row) => row.prediction, "Prediction", "#60e4bf", tocScale, true),
-  ], band: toc.map((row) => [[tocScale(row.lower), row.depth], [tocScale(row.upper), row.depth]]) });
+  ] : [measuredCurve], band: toc.map((row) => [[tocScale(row.lower), row.depth], [tocScale(row.upper), row.depth]]) });
   return tracks;
 }
 
@@ -125,7 +130,9 @@ function depthTicks([from, to]: DepthRange) {
   return Array.from({ length: Math.max(0, Math.floor((to - first) / step) + 1) }, (_, i) => first + i * step);
 }
 
-export function WellLogTrackViewer({ logs = noLogs, toc }: { logs?: readonly LogSample[]; toc: readonly TocSample[] }) {
+export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, alert }: {
+  logs?: readonly LogSample[]; toc: readonly TocSample[]; measured?: readonly MeasuredSample[]; alert?: LogAlert | null;
+}) {
   const clipId = useId();
   const referenceRows = logs.length ? logs : toc;
   const first = referenceRows[0]?.depth ?? 0;
@@ -134,7 +141,7 @@ export function WellLogTrackViewer({ logs = noLogs, toc }: { logs?: readonly Log
   const [range, setRange] = useState<DepthRange>(full);
   const [cursorState, setCursor] = useState<{ depth: number; x: number | null } | null>(null);
   const drag = useRef<{ pointer: number; y: number; range: DepthRange } | null>(null);
-  const tracks = useMemo(() => getTracks(logs, toc), [logs, toc]);
+  const tracks = useMemo(() => getTracks(logs, toc, measured), [logs, toc, measured]);
   const width = logs.length ? trackWidth : 620;
   const plotWidth = depthWidth + tracks.length * width;
   const drawings = useMemo(() => tracks.map((track, index) => drawTrack(track, index, width, range)), [tracks, width, range]);
@@ -143,6 +150,7 @@ export function WellLogTrackViewer({ logs = noLogs, toc }: { logs?: readonly Log
   const zoomed = span < fullSpan - fullSpan * 1e-9;
   const y = (value: number) => plotTop + (value - range[0]) / span * plotHeight;
   const cursor = cursorState ? clamp(cursorState.depth, range[0], range[1]) : null;
+  const alertVisible = alert && alert.to > range[0] && alert.from < range[1];
 
   function moveWindow(start: number, length: number) {
     const from = clamp(start, full[0], full[1] - length);
@@ -240,6 +248,10 @@ export function WellLogTrackViewer({ logs = noLogs, toc }: { logs?: readonly Log
           <text x={depthWidth / 2} y={27} textAnchor="middle" className="log-title">Depth</text>
           <text x={depthWidth / 2} y={49} textAnchor="middle" className="log-axis">MD · m</text>
           <line x1={0} x2={plotWidth} y1={plotTop} y2={plotTop} className="log-grid-strong" />
+          {alertVisible && <rect x={depthWidth} width={plotWidth - depthWidth}
+            y={y(Math.max(alert.from, range[0]))}
+            height={y(Math.min(alert.to, range[1])) - y(Math.max(alert.from, range[0]))}
+            className={`log-washout ${alert.severity}`} aria-label={`${alert.severity} washout interval`} />}
           {depthTicks(range).map((tick) => (
             <g key={tick}>
               <line x1={depthWidth} x2={plotWidth} y1={y(tick)} y2={y(tick)} className="log-grid" />
@@ -300,7 +312,8 @@ export function WellLogTrackViewer({ logs = noLogs, toc }: { logs?: readonly Log
           </span>
         )))}
         {logs.length > 0 && <span className="legend-band legend-crossover">Density–neutron crossover</span>}
-        <span className="legend-band">90% conformal interval</span>
+        {toc.length > 0 && <span className="legend-band">90% conformal interval</span>}
+        {alert && <span className="legend-band legend-washout capitalize">{alert.severity} washout</span>}
       </div>
     </div>
   );

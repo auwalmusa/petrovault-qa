@@ -1,0 +1,197 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261210165724
+Username: DATADISPATCH\auwal
+RunAs User: DATADISPATCH\auwal
+Configuration Name: 
+Machine: DATADISPATCH (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+Process ID: 24880
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+Transcript started, output file is C:\Users\auwal\Projects\petrovault-qa\docs\verification\t23\offline_verification.log
+PS C:\Users\auwal\Projects\petrovault-qa>
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Write-Host "=== 1. OFFLINE NETWORK PROOF ==="
+=== 1. OFFLINE NETWORK PROOF ===
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Test-NetConnection 1.1.1.1 -Port 443 | Select-Object ComputerName, RemotePort, TcpTestSucceeded
+WARNING: TCP connect to (1.1.1.1 : 443) failed
+WARNING: Ping to 1.1.1.1 failed with status: TimedOut
+
+ComputerName RemotePort TcpTestSucceeded
+------------ ---------- ----------------
+1.1.1.1             443            False
+
+
+PS C:\Users\auwal\Projects\petrovault-qa>
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Write-Host "`n=== 2. AIR-GAP INSTALL (PHASES 0-5) ==="
+
+=== 2. AIR-GAP INSTALL (PHASES 0-5) ===
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $out = "C:\Temp\pv-t23\out"
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $installDir = "C:\Temp\pv-t23-install"
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) pwsh "$out\petrovault-airgap-1.0.0-t23.install_airgap.ps1" `
+  -Archive "$out\petrovault-airgap-1.0.0-t23.tar" `
+  -ReleasePublicKey "$out\petrovault-airgap-1.0.0-t23.release-signing.pub.pem" `
+  -InstallDir $installDir
+ ✔ Container petrovault-qa-worker-1          Started                                                                            16.2s
+ ✔ Container petrovault-qa-api-1             Healthy                                                                            27.1s
+ ✔ Container petrovault-qa-frontend-1        Started                                                                            27.1s
+PetroVault-QA started from C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23
+Check: docker compose -f "C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23\docker-compose.prod.yml" --env-file "C:\Temp\pv-t23-inst
+all\petrovault-airgap-1.0.0-t23\.env" ps
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) if ($LASTEXITCODE -ne 0) { Stop-Transcript; throw "Offline install failed with exit code $LASTEXITCODE" }
+PS C:\Users\auwal\Projects\petrovault-qa>
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Write-Host "`n=== 3. WAIT FOR /readyz & VERIFY STACK ==="
+
+=== 3. WAIT FOR /readyz & VERIFY STACK ===
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $bundleDir = "$installDir\petrovault-airgap-1.0.0-t23"
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Push-Location $bundleDir
+PS C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23>
+(.venv) for ($i = 1; $i -le 30; $i++) {
+    try {
+        $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8000/readyz" -TimeoutSec 5
+        if ($r.StatusCode -eq 200) { Write-Host "readyz 200 OK (attempt $i): $($r.Content)"; break }
+    } catch {
+        Write-Host "Waiting for readyz ($i/30)..."
+        Start-Sleep -Seconds 5
+    }
+}
+readyz 200 OK (attempt 1): {"status":"ready","checks":{"database":"ok","redis":"ok","minio":"ok"},"timestamp":"2026-12-10T17:00:17.494927Z"}
+PS C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23>
+(.venv) docker compose -f docker-compose.prod.yml --env-file .env ps
+
+PS C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23>
+(.venv) Write-Host "healthz: $(curl.exe -fsS http://127.0.0.1:8000/healthz)"
+healthz: {"status":"ok","timestamp":"2026-12-10T17:00:17.967465Z"}
+PS C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23>
+(.venv) Write-Host "readyz : $(curl.exe -fsS http://127.0.0.1:8000/readyz)"
+readyz : {"status":"ready","checks":{"database":"ok","redis":"ok","minio":"ok"},"timestamp":"2026-12-10T17:00:18.103131Z"}
+PS C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23>
+(.venv) Write-Host "nginx  : $(curl.exe -fsS http://127.0.0.1:3000/nginx-health)"
+nginx  : ok
+PS C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23>
+(.venv) Pop-Location
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Write-Host "`n=== 4. OFFLINE AUTHENTICATED API & AUDIT LEDGER CHECK ==="
+
+=== 4. OFFLINE AUTHENTICATED API & AUDIT LEDGER CHECK ===
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $keyFile = "C:\Temp\pv-t23-install\petrovault-airgap-1.0.0-t23\secrets\jwt_issuer_rsa.key"
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $jwt = & $py -c "
+import time, jwt
+from pathlib import Path
+from backend.app.core.security import DEFAULT_AUDIENCE
+key = Path(r'$keyFile').read_bytes()
+now = int(time.time())
+payload = {
+    'iss': 'petrovault-offline-issuer',
+    'aud': DEFAULT_AUDIENCE,
+    'sub': 't23-offline-operator',
+    'iat': now,
+    'exp': now + 3600,
+    'partition': 'nnpc-rti',
+    'roles': ['admin', 'analyst'],
+    'permissions': ['export:script', 'export:real_data'],
+}
+print(jwt.encode(payload, key, algorithm='RS256', headers={'kid': 'pv-offline-issuer-1'}))
+"
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) if ($LASTEXITCODE -ne 0 -or -not $jwt) { Stop-Transcript; throw "JWT minting failed" }
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $jwt = $jwt.Trim()
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Set-Clipboard -Value $jwt
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Write-Host "Minted offline RS256 JWT (redacted from log; copied to clipboard for browser UI)."
+Minted offline RS256 JWT (redacted from log; copied to clipboard for browser UI).
+PS C:\Users\auwal\Projects\petrovault-qa>
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $hdr = @{ Authorization = "Bearer $jwt" }
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $verify = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/audit/ledger/verify" -Headers $hdr
+>> TerminatingError(Invoke-RestMethod): "{"error":{"code":"INVALID_PARTITION_HEADER","message":"Invalid X-Data-Partition-ID header","request_id":"c5035122-834c-477e-b01f-86583ea0a8d4","timestamp":"2026-12-10T17:00:47Z","details":[{"field":"X-Data-Partition-ID","issue":"must be a single value matching ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$"}]}}"
+Invoke-RestMethod : {"error":{"code":"INVALID_PARTITION_HEADER","message":"Invalid X-Data-Partition-ID header","request_
+id":"c5035122-834c-477e-b01f-86583ea0a8d4","timestamp":"2026-12-10T17:00:47Z","details":[{"field":"X-Data-Partition-ID",
+"issue":"must be a single value matching ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$"}]}}
+At line:1 char:11
++ $verify = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/ ...
++           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (System.Net.HttpWebRequest:HttpWebRequest) [Invoke-RestMethod], 
+WebException
+    + FullyQualifiedErrorId : WebCmdletWebResponseException,Microsoft.PowerShell.Commands.InvokeRestMethodCommand
+Invoke-RestMethod : {"error":{"code":"INVALID_PARTITION_HEADER","message":"Invalid X-Data-Partition-ID header","request_id":"c503512
+2-834c-477e-b01f-86583ea0a8d4","timestamp":"2026-12-10T17:00:47Z","details":[{"field":"X-Data-Partition-ID","issue":"must be a
+single value matching ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$"}]}}
+At line:1 char:11
++ $verify = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/ ...
++           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (System.Net.HttpWebRequest:HttpWebRequest) [Invoke-RestMethod], WebException
+    + FullyQualifiedErrorId : WebCmdletWebResponseException,Microsoft.PowerShell.Commands.InvokeRestMethodCommand
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Write-Host "Audit ledger verify: $($verify | ConvertTo-Json -Compress)"
+Audit ledger verify:
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) $ledger = Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/audit/ledger" -Headers $hdr
+>> TerminatingError(Invoke-RestMethod): "{"error":{"code":"INVALID_PARTITION_HEADER","message":"Invalid X-Data-Partition-ID header","request_id":"3a2cb78d-0a61-46f0-b2f8-75197ce4c649","timestamp":"2026-12-10T17:00:48Z","details":[{"field":"X-Data-Partition-ID","issue":"must be a single value matching ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$"}]}}"
+Invoke-RestMethod : {"error":{"code":"INVALID_PARTITION_HEADER","message":"Invalid X-Data-Partition-ID header","request_
+id":"3a2cb78d-0a61-46f0-b2f8-75197ce4c649","timestamp":"2026-12-10T17:00:48Z","details":[{"field":"X-Data-Partition-ID",
+"issue":"must be a single value matching ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$"}]}}
+At line:1 char:11
++ $ledger = Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/a ...
++           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (System.Net.HttpWebRequest:HttpWebRequest) [Invoke-RestMethod], 
+WebException
+    + FullyQualifiedErrorId : WebCmdletWebResponseException,Microsoft.PowerShell.Commands.InvokeRestMethodCommand
+Invoke-RestMethod : {"error":{"code":"INVALID_PARTITION_HEADER","message":"Invalid X-Data-Partition-ID header","request_id":"3a2cb78
+d-0a61-46f0-b2f8-75197ce4c649","timestamp":"2026-12-10T17:00:48Z","details":[{"field":"X-Data-Partition-ID","issue":"must be a
+single value matching ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$"}]}}
+At line:1 char:11
++ $ledger = Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/a ...
++           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (System.Net.HttpWebRequest:HttpWebRequest) [Invoke-RestMethod], WebException
+    + FullyQualifiedErrorId : WebCmdletWebResponseException,Microsoft.PowerShell.Commands.InvokeRestMethodCommand
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Write-Host "Audit ledger entries: $($ledger | ConvertTo-Json -Compress)"
+Audit ledger entries:
+PS C:\Users\auwal\Projects\petrovault-qa>
+PS C:\Users\auwal\Projects\petrovault-qa>
+(.venv) Stop-Transcript
+**********************
+Windows PowerShell transcript end
+End time: 20261210170048
+**********************
+
+=== 4B. AUDIT LEDGER CHECK (WITH PARTITION HEADER) ===
+Audit ledger verify : 
+Audit ledger entries: 
+
+=== 4B. AUDIT LEDGER CHECK (WITH PARTITION HEADER) ===
+Audit ledger verify : 
+Audit ledger entries: 
+
+=== 4B. AUDIT LEDGER CHECK (VERIFIED TOKEN) ===
+Audit ledger verify : 
+Audit ledger entries: 
+
+=== 4B. AUDIT LEDGER CHECK (VERIFIED TOKEN) ===
+Audit ledger verify : 
+Audit ledger entries: {"entries":[],"pagination":{"total":0,"limit":100,"offset":0}}

@@ -1,5 +1,6 @@
-import { Activity, ArrowRight, ChartNoAxesCombined, Check, CircleAlert, Copy, Download, FileCheck2, GitCompareArrows, Info, LockKeyhole, ShieldCheck, Waves } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Activity, ArrowRight, ChartNoAxesCombined, Check, ChevronDown, CircleAlert, Copy, Download, FileCheck2, GitCompareArrows, Info, LockKeyhole, ShieldCheck, Waves } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { AssuranceBadge } from "../components/AssuranceBadge";
 import { ShapBeeswarm, ShapImportance } from "../components/ShapCharts";
@@ -7,7 +8,7 @@ import { WellLogTrackViewer } from "../components/WellLogTrackViewer";
 import { useSession } from "../session/context";
 import { downloadFile } from "../workspaces/auditExports";
 import { checkDemoCertificate, checkDemoLedger, demoCertificates, demoLedger } from "../workspaces/demoAudit";
-import { demoCurves, demoFeatures, demoLogs, demoWells, gradeMeaning } from "../workspaces/demoData";
+import { demoCurves, demoFeatures, demoLogs, demoWells, gradeMeaning, theiaCoverage } from "../workspaces/demoData";
 import type { DemoMetrics, Washout } from "../workspaces/demoData";
 
 const number = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
@@ -33,15 +34,31 @@ export function DemoWellPicker() {
 
 const localCommand = "docker compose up -d";
 
+function InlineMessage({ id, summary, children }: { id: string; summary: string; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <button type="button" className="message-summary" aria-expanded={expanded} aria-controls={id}
+        onClick={() => { setExpanded(!expanded); }}>
+        {summary}
+        <ChevronDown size={16} className="shrink-0" aria-hidden="true" />
+      </button>
+      <p id={id} className={expanded ? "message-body" : "message-body hidden md:block"}>{children}</p>
+    </>
+  );
+}
+
 function DemoUpload() {
-  const [copyState, setCopyState] = useState<"Copy" | "Copied" | "Select manually">("Copy");
+  const command = useRef<HTMLElement>(null);
+  const [copyState, setCopyState] = useState<"Copy" | "Copied" | "Copy manually">("Copy");
 
   async function copyCommand() {
     try {
       await navigator.clipboard.writeText(localCommand);
       setCopyState("Copied");
     } catch {
-      setCopyState("Select manually");
+      if (command.current) window.getSelection()?.selectAllChildren(command.current);
+      setCopyState("Copy manually");
     }
   }
 
@@ -53,12 +70,15 @@ function DemoUpload() {
             <Info size={15} className="shrink-0" aria-hidden="true" />
             STATIC BROWSER PREVIEW — ZERO CLOUD UPLOAD
           </h2>
-          <p id="upload-policy">Public uploads are disabled by design so proprietary well logs never leave your corporate firewall. Inspect the three pre-staged wells below, or run the local Docker stack to audit and train on your own <code>.las</code> files.</p>
+          <InlineMessage id="upload-policy" summary="Uploads disabled. Inspect a staged well or run locally.">
+            Public uploads are disabled by design so proprietary well logs never leave your corporate firewall. Inspect the three pre-staged wells below, or run the local Docker stack to audit and train on your own <code>.las</code> files.
+          </InlineMessage>
         </div>
         <div className="local-run">
           <div className="flex flex-wrap items-center justify-between gap-x-3">
-            <code className="select-all">{localCommand}</code>
-            <button type="button" aria-label="Copy Docker command" onClick={() => { void copyCommand(); }}>
+            <code ref={command} className="select-all">{localCommand}</code>
+            <button type="button" aria-label="Copy Docker command" onClick={() => { void copyCommand(); }}
+              onBlur={() => { setCopyState("Copy"); }}>
               {copyState === "Copied" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
               <span aria-live="polite">{copyState}</span>
             </button>
@@ -155,12 +175,14 @@ export function DemoLogsPage() {
       <div className="demo-log-header">
         <h2 id="demo-logs-heading" className="panel-heading break-all">{well.id}</h2>
         <span>{well.source} · {number.format(well.count)} depth samples</span>
-        <span className="font-semibold text-ink">{well.id === "Theia_1" ? "LightGBM · 109 Rock-Eval samples" : well.run ? "Blind-well TOC overlay" : "Measured TOC only"}</span>
+        <span className="font-semibold text-ink">{well.id === "Theia_1"
+          ? <>LightGBM · {theiaCoverage.total} Rock-Eval samples</>
+          : well.run ? "Blind-well TOC overlay" : "Measured TOC only"}</span>
         <span className="badge ml-auto">Fixture preview</span>
       </div>
       <div className="operational-context" data-grade={well.grade} role="status" aria-label="Operational context" aria-atomic="true">
         <strong>{well.washout ? <CircleAlert size={17} aria-hidden="true" /> : <Info size={17} aria-hidden="true" />}{well.role}</strong>
-        <p>{well.interpretation}</p>
+        <InlineMessage key={well.id} id="well-interpretation" summary={well.summary}>{well.interpretation}</InlineMessage>
       </div>
       {/* Open on the 92 deep assays. Reset depth restores all 109 measurements. */}
       <WellLogTrackViewer key={well.id} logs={logs} toc={toc} measured={measured} alert={well.washout}
@@ -216,7 +238,7 @@ export function DemoCvPage() {
       <div className="notice notice-caution mt-4">
         <Info size={18} className="mt-0.5 shrink-0" aria-hidden="true" />
         {well.id === "Theia_1"
-          ? <p>Blind-well metrics pool all four Goldwyer wells. Theia_1 alone covered 43 of 109 assays (39.4%). Row-CV and SHAP are illustrative fixtures.</p>
+          ? <p>Both protocols pool all four Goldwyer wells. On Theia_1, the blind-well bands covered {theiaCoverage.hits} of {theiaCoverage.total} assays ({theiaCoverage.display}). SHAP charts are illustrative.</p>
           : <p><strong>+{(run.row.r2 - run.blind.r2).toFixed(3)} R² optimism gap.</strong> Row splitting can place nearby depth samples on both sides of a fold.</p>}
       </div>
       <section className="workspace-panel panel-body" aria-labelledby="demo-shap-heading">

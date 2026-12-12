@@ -41,6 +41,7 @@ interface DemoWell {
   source: string;
   role: string;
   interpretation: string;
+  summary: string;
   grade: Grade;
   from: number;
   step: number;
@@ -52,20 +53,32 @@ interface DemoWell {
 
 const syntheticMnemonics = ["DEPTH", "GR", "RHOB", "NPHI", "DT", "RES_DEEP", "CALI", "MEASURED_TOC"];
 
+// Goldwyer Protocol B, W005872. Count only Rock-Eval depths across the full well,
+// independent of the visible depth range. Compare with papers/artifacts/metrics.json.
+const assays = theia.rows.filter(({ measured }) => measured !== null);
+const hits = assays.filter(({ measured, lower, upper }) =>
+  measured !== null && lower <= measured && measured <= upper).length;
+export const theiaCoverage = {
+  hits, total: assays.length, display: `${(100 * hits / assays.length).toFixed(1)}%`,
+};
+
 export const demoWells: readonly [DemoWell, ...DemoWell[]] = [
   {
     id: "Theia_1", source: "Goldwyer benchmark", role: "Domain Shift Audit", grade: "C",
-    interpretation: "Blind-well TOC prediction with 90% conformal bands (lower bound, prediction, upper bound). Isolates inter-well domain shift (39.4% coverage) so exploration teams flag overconfident intervals before coring or drilling decisions.",
+    summary: `90% conformal bands covered ${theiaCoverage.display} of assays.`,
+    interpretation: `Blind-well TOC prediction with 90% conformal bands (lower bound, prediction, upper bound). Isolates inter-well domain shift (${theiaCoverage.display} coverage) so exploration teams flag overconfident intervals before coring or drilling decisions.`,
     from: theia.from, step: theia.step, count: theia.rows.length, washout: null,
     mnemonics: ["DEPTH", "GR", "DENS", "NEUT", "DTC", "RESD", "CAL", "MEASURED_TOC"],
     run: {
       id: "b4a63a28-4291-4b83-b964-47e9469abd22", name: "Goldwyer TOC benchmark",
-      row: { r2: 0.91, rmse: 0.36, mae: 0.27, coverage: 0.94, importance: [0.41, 0.31, 0.25, 0.16, 0.13] },
-      blind: { r2: -0.434, rmse: 1.33, mae: 0.91, coverage: 222 / 288, importance: [0.29, 0.26, 0.33, 0.17, 0.10] },
+      // LightGBM pooled out-of-fold metrics in dual_protocol_report.json. SHAP charts are illustrative.
+      row: { r2: 0.19885007732504645, rmse: 0.9948202499155316, mae: 0.6845392541304731, coverage: 267 / 288, importance: [0.41, 0.31, 0.25, 0.16, 0.13] },
+      blind: { r2: -0.43399398119028265, rmse: 1.3309489060083424, mae: 0.9147914776777724, coverage: 222 / 288, importance: [0.29, 0.26, 0.33, 0.17, 0.10] },
     },
   },
   {
     id: "SYN_WELL_01", source: "Synthetic Frontier", role: "Clean Baseline", grade: "A",
+    summary: "All QA checks passed. Assurance Grade A.",
     interpretation: "Synthetic baseline well passing all physical-bounds, caliper, and target-leakage checks (Assurance Grade A).",
     from: 1500, step: 0.5, count: 120, mnemonics: syntheticMnemonics,
     washout: null,
@@ -77,6 +90,7 @@ export const demoWells: readonly [DemoWell, ...DemoWell[]] = [
   },
   {
     id: "SYN_WELL_GRADE_D_WASHOUT", source: "Synthetic Frontier", role: "Negative QA Stress Test", grade: "D",
+    summary: "Grade D washout blocks certification.",
     interpretation: "Intentional washout test (1,522.5–1,525.5 m, CALI/BS = 1.75x). Borehole caving corrupts density/neutron logs so they mimic organic matter; PetroVault-QA assigns Grade D and blocks model certification until remediated.",
     from: 1510, step: 0.5, count: 120, mnemonics: syntheticMnemonics,
     washout: { severity: "severe", from: 1522.5, to: 1525.5, ratio: 1.75 },

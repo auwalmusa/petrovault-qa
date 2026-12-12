@@ -307,8 +307,12 @@
   .operational-context[data-grade="D"] strong { @apply bg-[#a2191f]; }
   .operational-context[data-grade="A"] { @apply border-[#198038] bg-[#defbe6]; }
   .operational-context[data-grade="A"] strong { @apply bg-[#0e6027]; }
+  .message-summary {
+    @apply flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 text-left text-[0.8125rem] leading-5 font-semibold md:hidden;
+  }
+  .message-summary[aria-expanded="true"] svg { transform: rotate(180deg); }
   @media (max-width: 84rem) {
-    .preview-notice > div > p, .operational-context p { font-size: 0.8125rem; }
+    .message-body { font-size: 0.8125rem; }
   }
 
   .notice {

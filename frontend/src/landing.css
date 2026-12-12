@@ -1,0 +1,126 @@
+@layer components {
+  .landing {
+    --display: Georgia, "Times New Roman", serif;
+    @apply bg-canvas text-ink;
+  }
+
+  .site-width { width: min(90%, 74rem); margin-inline: auto; }
+  .site-head { @apply border-b border-line bg-white; }
+  .site-head .site-width, .landing footer .site-width, .section-heading {
+    @apply flex flex-wrap items-center justify-between gap-4;
+  }
+  .site-head .site-width { @apply min-h-19 py-4; }
+  .site-brand { @apply inline-flex items-center gap-2.5 text-xl font-bold tracking-tight; }
+  .landing nav { @apply flex flex-wrap items-center gap-x-7 gap-y-2 text-sm font-semibold; }
+  .landing nav a, .doc-link { @apply inline-flex min-h-9 items-center gap-1.5; }
+  .site-head nav a:hover { @apply text-accent underline underline-offset-5; }
+  .repo-link { @apply rounded-md border border-line px-3; }
+  .landing .button-secondary { @apply border-muted/30 text-ink hover:border-accent hover:text-accent; }
+  .site-actions { @apply flex flex-wrap items-center gap-x-4 gap-y-3 text-sm text-muted; }
+
+  .hero {
+    @apply grid items-center gap-6 py-12 lg:grid-cols-[1.18fr_1fr] lg:gap-8 lg:py-16;
+  }
+  .hero h1, .landing h2 {
+    font-family: var(--display);
+    font-weight: 500;
+    line-height: 1.08;
+    letter-spacing: -.04em;
+  }
+  .hero h1 { font-size: clamp(2.7rem, 6.2vw, 5.5rem); }
+  .subtitle {
+    @apply mt-4 font-medium tracking-tight text-accent;
+    font-size: clamp(1.22rem, 1.85vw, 1.58rem);
+    line-height: 1.35;
+  }
+  .summary { @apply mt-5 max-w-[56ch] text-base leading-relaxed text-muted lg:text-lg; }
+  .hero .site-actions { @apply mt-8; }
+  .hero .button { @apply min-h-12 gap-2.5 px-5 text-[0.96rem]; }
+  .strata { @apply mx-auto w-full max-w-lg text-accent lg:max-w-none; }
+
+  .site-section { @apply border-t border-line py-12 md:py-16; }
+  .site-section:nth-of-type(even) { @apply bg-white; }
+  .landing h2 { font-size: clamp(1.95rem, 3.1vw, 2.6rem); }
+  .landing h3 { @apply text-xl leading-snug font-semibold tracking-tight; }
+  .site-grid { @apply mt-8 grid gap-5 lg:grid-cols-2; }
+  .release-info { @apply flex flex-wrap items-center gap-y-3 text-sm font-medium text-muted; }
+  .release-info li + li { @apply ml-3 border-l border-line pl-3; }
+  .release-info a:hover { @apply underline; }
+  .release-info .stable { @apply inline-flex items-center gap-2 text-accent; }
+  .stable::before { @apply size-2 rounded-full bg-accent content-['']; }
+
+  .setup-card, .workflow-step, .preview-chart {
+    @apply min-w-0 rounded-xl border border-line bg-white;
+    box-shadow: 0 3px 8px color-mix(in srgb, var(--color-ink) 3%, transparent);
+  }
+  .setup-card { @apply flex flex-col items-start gap-4 p-5 sm:p-7; }
+  .setup-heading { @apply flex items-center gap-4; }
+  .setup-heading > svg { @apply size-12 shrink-0 rounded-lg bg-accent/5 p-2.5 text-accent; }
+  .setup-card p, .workflow-step p, .questions p { @apply text-[0.97rem] leading-relaxed text-muted; }
+  .setup-heading p { @apply mt-0.5 text-sm; }
+  .setup-card pre {
+    @apply w-full rounded-md border border-line bg-canvas px-4 py-3 font-mono text-[0.81rem] leading-relaxed whitespace-pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .setup-card h4 { @apply flex items-center gap-2 font-semibold text-accent; }
+  .setup-card .site-actions { @apply mt-auto pt-1; }
+  .doc-link { @apply text-sm font-semibold text-accent underline-offset-4 hover:underline; }
+
+  .preview-chart { @apply mt-8 overflow-hidden; }
+  .preview-chart .log-legend { @apply justify-center; }
+  .landing figcaption { @apply mt-4 text-sm leading-relaxed text-muted; }
+  .landing .grade-heading { @apply mt-8 text-base; }
+  .grade-list { @apply mt-3 grid gap-4 text-sm text-muted md:grid-cols-2 xl:flex xl:justify-between; }
+  .grade-list li { @apply flex items-center gap-2.5; }
+  .grade-list span { @apply grid size-6 shrink-0 place-items-center rounded text-sm font-semibold text-white; background: var(--grade); }
+  .workflow-step { @apply flex items-start gap-4 p-5 sm:p-7; }
+  .workflow-step svg { @apply mt-1 shrink-0 text-accent; }
+  .workflow-step span { @apply ml-auto font-mono text-sm text-muted; }
+  .workflow-step p { @apply mt-2; }
+
+  .citation-grid, .questions { @apply grid gap-8 lg:grid-cols-[2fr_3fr] lg:gap-16; }
+  .citation-grid { @apply items-center; }
+  .citation-grid p { @apply text-base leading-relaxed text-muted; }
+  .citation-grid .citation-text { @apply mt-5 mb-3 max-w-[58ch] text-lg text-ink; }
+  .citation-grid .site-actions { @apply mt-6; }
+  .paper-preview { @apply flex justify-center overflow-hidden rounded-xl border border-line bg-line/60 px-6 pt-9; }
+  .paper-sheet {
+    @apply flex w-full max-w-70 flex-col items-center bg-white px-8 pt-7;
+    box-shadow: 0 4px 20px color-mix(in srgb, var(--color-ink) 12%, transparent);
+    font-family: var(--display);
+  }
+  .paper-sheet small { @apply mb-6 w-full border-b border-accent pb-2 font-sans text-xs tracking-widest text-accent uppercase; }
+  .paper-sheet strong { @apply text-2xl font-normal; }
+  .paper-sheet span { @apply mt-2 text-sm; }
+  .paper-columns {
+    @apply mt-6 h-30 w-full opacity-40;
+    background: linear-gradient(90deg, transparent 47%, var(--color-white) 47% 53%, transparent 53%),
+      repeating-linear-gradient(var(--color-muted) 0 2px, transparent 2px 7px);
+  }
+
+  .questions details { @apply border-b border-line; }
+  .questions details:first-child { @apply border-t border-line; }
+  .questions summary { @apply flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 py-4 text-base font-semibold; }
+  .questions summary::-webkit-details-marker { display: none; }
+  .questions summary svg { @apply shrink-0 text-accent; }
+  .questions details[open] svg { @apply rotate-180; }
+  .questions p { @apply max-w-[66ch] pb-5; }
+
+  .landing footer { @apply bg-ink py-6 text-sm text-white; }
+  .landing footer a:hover { @apply underline underline-offset-4; }
+  .landing footer a:focus-visible { @apply outline-white; }
+
+  @media (max-width: 52rem) {
+    .site-head .site-width { @apply flex-col items-start gap-2; }
+    .site-head nav { @apply w-full justify-between gap-2 text-[0.8125rem]; }
+    .repo-link { @apply border-0 px-0; }
+    .repo-link svg { display: none; }
+    .hero { @apply pb-7; }
+  }
+  @media (max-width: 32rem) {
+    .hero .button { @apply w-full; }
+    .release-info { @apply text-xs; }
+    .release-info li + li { @apply ml-2 pl-2; }
+    .workflow-step span { display: none; }
+  }
+}

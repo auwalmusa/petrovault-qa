@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router";
+import { BrowserRouter, Route, Routes } from "react-router";
+import { LandingPage } from "./pages/LandingPage";
 import { App } from "./App";
 import { SessionProvider } from "./session/SessionProvider";
 import "./styles.css";
@@ -13,9 +14,10 @@ if (!container) {
 createRoot(container).render(
   <StrictMode>
     <BrowserRouter>
-      <SessionProvider>
-        <App />
-      </SessionProvider>
+      <Routes>
+        <Route path="/" element={<LandingPage />} />
+        <Route path="*" element={<SessionProvider><App /></SessionProvider>} />
+      </Routes>
     </BrowserRouter>
   </StrictMode>,
 );

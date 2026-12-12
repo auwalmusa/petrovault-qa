@@ -75,7 +75,9 @@ test("navigates all workspaces and synchronizes SVG track depth", async ({ page 
     if (new URL(request.url()).pathname.startsWith("/api/")) requests.push(request.url());
   });
   await page.goto("/");
+  await page.getByRole("link", { name: "Try Browser Preview" }).click();
   await expect(page).toHaveURL(/\/ingest$/);
+  await page.reload();
   await expect(page.getByRole("heading", { name: "LAS Upload & Preflight QA Inspector" })).toBeVisible();
   const nav = page.getByRole("navigation", { name: "Workspaces" });
   await nav.getByRole("link", { name: "Well Logs" }).click();
@@ -396,7 +398,7 @@ test("runs all demo workspaces offline and gates Grade D across the selected wel
     const url = new URL(request.url());
     if (url.origin !== "http://127.0.0.1:4178" || url.pathname.startsWith("/api/")) unexpected.push(request.url());
   });
-  await page.goto("/");
+  await page.goto("/ingest");
   const strip = page.getByLabel("Context and KPIs");
   await expect(strip).toContainText("nnpc-rti-demo");
   await expect(strip).toContainText("Theia_1");
@@ -409,7 +411,7 @@ test("runs all demo workspaces offline and gates Grade D across the selected wel
   await page.getByRole("link", { name: "Open well logs" }).click();
   await expect(page.getByTestId("well-log-track")).toHaveCount(5);
   await expect(page.getByLabel("severe washout interval", { exact: true })).toBeVisible();
-  await expect(page.getByText("90% conformal interval", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".log-legend")).not.toContainText("90% conformal");
   await page.getByRole("link", { name: "CV & SHAP" }).click();
   await expect(page.getByRole("heading", { name: "Experiment blocked at preflight" })).toBeVisible();
   await page.getByRole("link", { name: "Audit & Exports" }).click();

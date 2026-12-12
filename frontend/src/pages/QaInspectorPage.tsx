@@ -5,6 +5,7 @@ import type { components } from "../api/schema";
 import { newRequestId } from "../api/requestId";
 import { finiteNumber, jobNotice, requestNotice, requireData, strings, useApiTask } from "../api/workbench";
 import type { Notice } from "../api/workbench";
+import { AssuranceBadge } from "../components/AssuranceBadge";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { LiveResourceField } from "../components/LiveResourceField";
 import { useSession } from "../session/context";
@@ -141,8 +142,6 @@ export function QaInspectorPage() {
   const assurance = experiment?.assurance;
   const gradeCode = readGrade(assurance?.data_grade);
   const grade = gradeCode ? gradeMeaning[gradeCode] : null;
-  const gradeColor = assurance?.data_grade === "D" ? "badge-danger"
-    : assurance?.data_grade === "C" ? "badge-caution" : grade ? "badge-live" : "";
   const severeWashouts = finiteNumber(assurance?.flags.severe_washout_intervals);
   const experimentBlocked = strings(assurance?.flags.blocked_columns);
   const ingestionBlocked = validation?.blocked_columns ?? [];
@@ -232,9 +231,7 @@ export function QaInspectorPage() {
           <h2 id="assurance-heading" className="panel-heading flex items-center gap-2">
             <ShieldCheck size={20} className="text-accent" aria-hidden="true" /> Preflight QA assurance
           </h2>
-          <span className={`badge ${gradeColor}`}>
-            {assurance && grade ? `Grade ${assurance.data_grade}` : "Grade unavailable"}
-          </span>
+          <AssuranceBadge grade={gradeCode} fallback="Grade unavailable" />
         </div>
         <p className="panel-description">Load an experiment to inspect its assurance grade and washout findings.</p>
         <form onSubmit={loadAssurance} className="inline-form mt-4">

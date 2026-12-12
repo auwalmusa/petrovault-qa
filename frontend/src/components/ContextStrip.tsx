@@ -27,7 +27,9 @@ export function ContextStrip() {
     <dl className="context-strip" aria-label="Context and KPIs" aria-live="polite">
       <div className="context-item">
         <dt><Database size={13} aria-hidden="true" /> Active Partition</dt>
-        <dd className="context-code" title={partition ?? undefined}>{partition ?? "No active partition"}</dd>
+        <dd className={demo ? "context-code whitespace-normal" : "context-code"} title={partition ?? undefined}>
+          {partition ?? "No active partition"}
+        </dd>
       </div>
       <div className="context-item">
         <dt><ModeIcon size={14} aria-hidden="true" /> Mode</dt>

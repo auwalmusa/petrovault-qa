@@ -1,10 +1,10 @@
 {
-  "rawKey": "2940981d734fceee87581a4a33fa87803478046df00931590b35146a795d3917",
+  "rawKey": "f86022eec4899cdeabed06143afe01788b0572846682b7f94d03a720dcb6fbb2",
   "records": [
     {
       "sequence": 1,
       "event_id": "84901262-9aa5-4a60-9747-a820ae80a61d",
-      "actor_id": "rti-demo-service",
+      "actor_id": "goldwyer-public-demo-service",
       "action": "curves.ingest",
       "resource_type": "ingest_job",
       "resource_id": "3adc48af-359e-4130-b790-7eb2e5def89a",
@@ -14,13 +14,13 @@
       },
       "payload_hash": "a2abe21b17c827dd36283f81c9b42477b0f97f56e7f2558c889f20658ee09578",
       "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-      "record_hash": "44ae2896c5b0369d517c01e625bd241d218e109372fcae7ba563707c2e92cb77",
+      "record_hash": "59198a8bd8ca008bc819e859a34a7f2a8c21962983baee3ad7f7a25d256ea02d",
       "created_at": "2026-12-12T09:00:00.000000Z"
     },
     {
       "sequence": 2,
       "event_id": "bdefabb4-92fb-45de-b805-a200ed0a1c34",
-      "actor_id": "rti-demo-service",
+      "actor_id": "goldwyer-public-demo-service",
       "action": "experiment.complete",
       "resource_type": "experiment",
       "resource_id": "393b32f8-d525-4a01-b276-75b9886db411",
@@ -29,14 +29,14 @@
         "well_id": "SYN_WELL_01"
       },
       "payload_hash": "a2abe21b17c827dd36283f81c9b42477b0f97f56e7f2558c889f20658ee09578",
-      "prev_hash": "44ae2896c5b0369d517c01e625bd241d218e109372fcae7ba563707c2e92cb77",
-      "record_hash": "bc3b6aaf6c5ce471497f04e82c88659caa2f8c010bfb5a41ea47566113a247bf",
+      "prev_hash": "59198a8bd8ca008bc819e859a34a7f2a8c21962983baee3ad7f7a25d256ea02d",
+      "record_hash": "0461aefe218ae2c739a257c4975793a6c2aef0c3e8cbca0a6e13624380d21db0",
       "created_at": "2026-12-12T09:01:00.000000Z"
     },
     {
       "sequence": 3,
       "event_id": "342d60fa-a6c1-482d-be09-16937d7e182a",
-      "actor_id": "rti-demo-service",
+      "actor_id": "goldwyer-public-demo-service",
       "action": "curves.ingest",
       "resource_type": "ingest_job",
       "resource_id": "7a91fcf1-c33d-425c-9b46-19c87580db4a",
@@ -45,14 +45,14 @@
         "well_id": "SYN_WELL_GRADE_D_WASHOUT"
       },
       "payload_hash": "f132e159d7a8cd2480e2ab732f54eea8f68a083c2b00b3805f2ddbc293297591",
-      "prev_hash": "bc3b6aaf6c5ce471497f04e82c88659caa2f8c010bfb5a41ea47566113a247bf",
-      "record_hash": "2283f9bede333b23fca480634c7ab7cd0b7190f52031f8eb65f8d827a940f077",
+      "prev_hash": "0461aefe218ae2c739a257c4975793a6c2aef0c3e8cbca0a6e13624380d21db0",
+      "record_hash": "97d8da3dd4694d2bdd761c6c923bd3cea0e8146a258ddfab3545a3e92f7e9550",
       "created_at": "2026-12-12T09:02:00.000000Z"
     },
     {
       "sequence": 4,
       "event_id": "c6edd93f-bc3c-4ad0-bff3-3166c65639c4",
-      "actor_id": "rti-demo-service",
+      "actor_id": "goldwyer-public-demo-service",
       "action": "curves.ingest",
       "resource_type": "ingest_job",
       "resource_id": "0f9ef28a-bad1-4bd4-a03c-b44e84339057",
@@ -61,14 +61,14 @@
         "well_id": "Theia_1"
       },
       "payload_hash": "f9fb5f4710ed075c121ce856c96eed46eae9d32adfb36e918beab104e29bf9e1",
-      "prev_hash": "2283f9bede333b23fca480634c7ab7cd0b7190f52031f8eb65f8d827a940f077",
-      "record_hash": "842bc311dc4c8e935c5f309afad87f54c194e74e6118ef14ebdf6ed9a574af3d",
+      "prev_hash": "97d8da3dd4694d2bdd761c6c923bd3cea0e8146a258ddfab3545a3e92f7e9550",
+      "record_hash": "7fb0d2525f74d84adec24a8856ec59cef81473e8f636f7742a81d4016092cdec",
       "created_at": "2026-12-12T09:03:00.000000Z"
     },
     {
       "sequence": 5,
       "event_id": "28cc3799-71f6-4380-acbc-2268b2817cc7",
-      "actor_id": "rti-demo-service",
+      "actor_id": "goldwyer-public-demo-service",
       "action": "experiment.complete",
       "resource_type": "experiment",
       "resource_id": "b4a63a28-4291-4b83-b964-47e9469abd22",
@@ -77,39 +77,39 @@
         "well_id": "Theia_1"
       },
       "payload_hash": "f9fb5f4710ed075c121ce856c96eed46eae9d32adfb36e918beab104e29bf9e1",
-      "prev_hash": "842bc311dc4c8e935c5f309afad87f54c194e74e6118ef14ebdf6ed9a574af3d",
-      "record_hash": "c306398b342e6ef2e4dfe8a9124d632b78bc500d1984beeb6dd25e2a1bc17831",
+      "prev_hash": "7fb0d2525f74d84adec24a8856ec59cef81473e8f636f7742a81d4016092cdec",
+      "record_hash": "1ef6553cd5eae06929007b481779f01f04614cca2bbdfff819fb0f02f99f1e9a",
       "created_at": "2026-12-12T09:04:00.000000Z"
     }
   ],
   "certificates": {
     "393b32f8-d525-4a01-b276-75b9886db411": {
-      "partition_id": "nnpc-rti-demo",
+      "partition_id": "goldwyer-public-demo",
       "data_grade": "A",
       "experiment_id": "393b32f8-d525-4a01-b276-75b9886db411",
       "well_id": "SYN_WELL_01",
       "demo_fixture": true,
       "ledger_reference": {
         "sequence": 2,
-        "record_hash": "bc3b6aaf6c5ce471497f04e82c88659caa2f8c010bfb5a41ea47566113a247bf"
+        "record_hash": "0461aefe218ae2c739a257c4975793a6c2aef0c3e8cbca0a6e13624380d21db0"
       },
       "signature_algorithm": "Ed25519",
-      "signing_key_id": "nnpc-rti-demo-ed25519-v2",
-      "signature": "cWuXjf4pxaBRVMG8kdvhRleLNehO2ccTcRotFyeH8kqLtlfjSpRdqNqAwOVytsaYxvI42D0P/57hgNFxb0/wAw=="
+      "signing_key_id": "goldwyer-public-demo-ed25519-v3",
+      "signature": "r4JYmSd094+hO+pv9lJQ9gJD/n/Z4MSpL6a+1yCU2opqQPTRvqVl2U0Z2DMqPS5HiyjCHAYbEe4kDKsFvVtWAQ=="
     },
     "b4a63a28-4291-4b83-b964-47e9469abd22": {
-      "partition_id": "nnpc-rti-demo",
+      "partition_id": "goldwyer-public-demo",
       "data_grade": "C",
       "experiment_id": "b4a63a28-4291-4b83-b964-47e9469abd22",
       "well_id": "Theia_1",
       "demo_fixture": true,
       "ledger_reference": {
         "sequence": 5,
-        "record_hash": "c306398b342e6ef2e4dfe8a9124d632b78bc500d1984beeb6dd25e2a1bc17831"
+        "record_hash": "1ef6553cd5eae06929007b481779f01f04614cca2bbdfff819fb0f02f99f1e9a"
       },
       "signature_algorithm": "Ed25519",
-      "signing_key_id": "nnpc-rti-demo-ed25519-v2",
-      "signature": "kiDfXJ8Ue5JkbKm6RKijSIGBksDdIaAs0y06888z0UZId0oWPdE/aMMuBhDURotQemYV68K0psA8ukVHEultBQ=="
+      "signing_key_id": "goldwyer-public-demo-ed25519-v3",
+      "signature": "2gq987eYTEw3MdWTTTcTdpol0A03iIGE77jv8eyAEKSAHOjJUry+woQNoOylXY2s60HL22YnwUlfenLDcRfPDQ=="
     }
   }
 }

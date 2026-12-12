@@ -390,6 +390,7 @@ test("checks the audit chain, verifies a certificate signature and downloads bot
 });
 
 test("runs all demo workspaces offline and gates Grade D across the selected well", async ({ page, context }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
   const unexpected: string[] = [];
   await page.addInitScript(() => {
     Object.defineProperty(crypto, "subtle", { value: undefined });
@@ -400,7 +401,9 @@ test("runs all demo workspaces offline and gates Grade D across the selected wel
   });
   await page.goto("/ingest");
   const strip = page.getByLabel("Context and KPIs");
-  await expect(strip).toContainText("nnpc-rti-demo");
+  const partition = strip.getByTitle("goldwyer-public-demo", { exact: true });
+  await expect(partition).toHaveText("goldwyer-public-demo");
+  expect(await partition.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(strip).toContainText("Theia_1");
   await expect(strip).toContainText("Grade C");
   await expect(strip).toContainText("Verified");
@@ -423,7 +426,12 @@ test("runs all demo workspaces offline and gates Grade D across the selected wel
   await expect(page.getByText(/Chain verified again locally/)).toBeVisible();
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download signed demo certificate" }).click();
-  expect((await download).suggestedFilename()).toBe("demo-certificate-Theia_1.json");
+  const certificate = await download;
+  expect(certificate.suggestedFilename()).toBe("demo-certificate-Theia_1.json");
+  expect(JSON.parse(await readFile(await certificate.path(), "utf8"))).toMatchObject({
+    partition_id: "goldwyer-public-demo",
+    signing_key_id: expect.stringMatching(/^goldwyer-public-demo-ed25519-/),
+  });
   await page.getByRole("link", { name: "CV & SHAP" }).click();
   await expect(page.getByRole("heading", { name: "Blind-Well CV", exact: true })).toBeVisible();
   const chart = page.getByRole("img", { name: "TreeSHAP feature importance bars" });
@@ -468,7 +476,7 @@ test("discovers named live records and retains their catalog across mode switche
   await dialog.getByRole("switch", { name: "Interactive Demo" }).click();
   await expect(dialog.getByRole("switch", { name: "Interactive Demo" })).toBeChecked();
   await dialog.getByRole("button", { name: "Close session settings" }).click();
-  await expect(page.getByLabel("Context and KPIs")).toContainText("nnpc-rti-demo");
+  await expect(page.getByLabel("Context and KPIs")).toContainText("goldwyer-public-demo");
   await page.getByRole("switch", { name: "Interactive Demo" }).click();
   const context = page.getByLabel("Context and KPIs");
   await expect(context).toContainText(partitionId);

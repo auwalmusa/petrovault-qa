@@ -14,3 +14,5 @@ backend/requirements*.lock text eol=lf
 backend/pyproject.toml text eol=lf
 # T-21: CI workflows and helper scripts run on Linux runners
 .github/** text eol=lf
+# Netlify parses netlify.toml strictly: keep it LF, no BOM
+netlify.toml text eol=lf

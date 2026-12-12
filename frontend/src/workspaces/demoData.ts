@@ -1,7 +1,7 @@
 import type { LogSample, TocSample } from "./wellLogFixture";
 import theia from "./theia.json" with { type: "json" };
 
-export const demoPartition = "nnpc-rti-demo";
+export const demoPartition = "goldwyer-public-demo";
 export type Grade = "A" | "B" | "C" | "D";
 export const gradeMeaning: Record<Grade, string> = {
   A: "Full production use",

@@ -15,7 +15,7 @@ export const workspaces: readonly Workspace[] = [
   {
     path: defaultWorkspace,
     label: "Upload & QA",
-    title: "LAS Upload & Red-Team QA Inspector",
+    title: "LAS Upload & Preflight QA Inspector",
     description: "Inspect curve provenance, borehole quality and the preflight assurance gate before training.",
     icon: FileUp,
   },

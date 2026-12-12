@@ -230,7 +230,7 @@ export function QaInspectorPage() {
       <section className="workspace-panel panel-body" aria-labelledby="assurance-heading">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 id="assurance-heading" className="panel-heading flex items-center gap-2">
-            <ShieldCheck size={20} className="text-accent" aria-hidden="true" /> Red-Team assurance
+            <ShieldCheck size={20} className="text-accent" aria-hidden="true" /> Preflight QA assurance
           </h2>
           <span className={`badge ${gradeColor}`}>
             {assurance && grade ? `Grade ${assurance.data_grade}` : "Grade unavailable"}

@@ -137,7 +137,7 @@ export function DemoQaPage() {
         <section className="workspace-panel panel-body" aria-labelledby="gate-heading">
           <div className="panel-lead">
             <span className="panel-symbol"><ShieldCheck size={21} aria-hidden="true" /></span>
-            <div><h2 id="gate-heading" className="panel-heading">Red-Team assurance</h2><p className="panel-description">Preflight data gate</p></div>
+            <div><h2 id="gate-heading" className="panel-heading">Preflight QA assurance</h2><p className="panel-description">Preflight data gate</p></div>
             <AssuranceBadge grade={well.grade} />
           </div>
           <p className="gate-description">{gradeMeaning[well.grade]}</p>

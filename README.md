@@ -7,6 +7,13 @@ Air-gap-ready quality assurance for well-log machine learning: LAS/CSV curve QC,
 target-leakage firewall, blind-well cross-validation with conformal prediction intervals,
 a SHA-256 hash-chained audit ledger, and signed exports.
 
+## Demo vs. Live
+
+- **Demo:** [petrovault-qa.netlify.app](https://petrovault-qa.netlify.app) is a static browser
+  preview. It opens on real Goldwyer `Theia_1` curves: 2,657 wireline samples, with 90% conformal
+  bands (lower bound, prediction, upper bound) covering 43/109 = 39.4% of blind-well assays.
+- **Live:** custom `.las` uploads and ML training run strictly on-premise via local Docker.
+
 ## Documentation
 
 | Document | Contents |

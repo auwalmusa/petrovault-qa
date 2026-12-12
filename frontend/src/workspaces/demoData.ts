@@ -1,4 +1,5 @@
 import type { LogSample, TocSample } from "./wellLogFixture";
+import theia from "./theia.json" with { type: "json" };
 
 export const demoPartition = "nnpc-rti-demo";
 export type Grade = "A" | "B" | "C" | "D";
@@ -39,6 +40,7 @@ interface DemoWell {
   id: string;
   source: string;
   role: string;
+  interpretation: string;
   grade: Grade;
   from: number;
   step: number;
@@ -52,9 +54,21 @@ const syntheticMnemonics = ["DEPTH", "GR", "RHOB", "NPHI", "DT", "RES_DEEP", "CA
 
 export const demoWells: readonly [DemoWell, ...DemoWell[]] = [
   {
-    id: "SYN_WELL_01", source: "Synthetic Frontier", role: "Development well", grade: "B",
+    id: "Theia_1", source: "Goldwyer benchmark", role: "Domain Shift Audit", grade: "C",
+    interpretation: "Blind-well TOC prediction with 90% conformal bands (lower bound, prediction, upper bound). Isolates inter-well domain shift (39.4% coverage) so exploration teams flag overconfident intervals before coring or drilling decisions.",
+    from: theia.from, step: theia.step, count: theia.rows.length, washout: null,
+    mnemonics: ["DEPTH", "GR", "DENS", "NEUT", "DTC", "RESD", "CAL", "MEASURED_TOC"],
+    run: {
+      id: "b4a63a28-4291-4b83-b964-47e9469abd22", name: "Goldwyer TOC benchmark",
+      row: { r2: 0.91, rmse: 0.36, mae: 0.27, coverage: 0.94, importance: [0.41, 0.31, 0.25, 0.16, 0.13] },
+      blind: { r2: -0.434, rmse: 1.33, mae: 0.91, coverage: 222 / 288, importance: [0.29, 0.26, 0.33, 0.17, 0.10] },
+    },
+  },
+  {
+    id: "SYN_WELL_01", source: "Synthetic Frontier", role: "Clean Baseline", grade: "A",
+    interpretation: "Synthetic baseline well passing all physical-bounds, caliper, and target-leakage checks (Assurance Grade A).",
     from: 1500, step: 0.5, count: 120, mnemonics: syntheticMnemonics,
-    washout: { severity: "minor", from: 1520, to: 1522.5, ratio: 1.19 },
+    washout: null,
     run: {
       id: "393b32f8-d525-4a01-b276-75b9886db411", name: "Frontier TOC baseline",
       row: { r2: 0.94, rmse: 0.31, mae: 0.23, coverage: 0.93, importance: [0.47, 0.34, 0.23, 0.18, 0.11] },
@@ -62,20 +76,11 @@ export const demoWells: readonly [DemoWell, ...DemoWell[]] = [
     },
   },
   {
-    id: "SYN_WELL_GRADE_D_WASHOUT", source: "Synthetic Frontier", role: "Severe washout stress test", grade: "D",
+    id: "SYN_WELL_GRADE_D_WASHOUT", source: "Synthetic Frontier", role: "Negative QA Stress Test", grade: "D",
+    interpretation: "Intentional washout test (1,522.5–1,525.5 m, CALI/BS = 1.75x). Borehole caving corrupts density/neutron logs so they mimic organic matter; PetroVault-QA assigns Grade D and blocks model certification until remediated.",
     from: 1510, step: 0.5, count: 120, mnemonics: syntheticMnemonics,
     washout: { severity: "severe", from: 1522.5, to: 1525.5, ratio: 1.75 },
     run: null,
-  },
-  {
-    id: "Theia_1", source: "Goldwyer benchmark", role: "Benchmark window", grade: "A",
-    from: 1207, step: 0.5, count: 241, washout: null,
-    mnemonics: ["DEPTH", "GR", "DENS", "NEUT", "DTC", "RESD", "CAL", "MEASURED_TOC"],
-    run: {
-      id: "b4a63a28-4291-4b83-b964-47e9469abd22", name: "Goldwyer TOC benchmark",
-      row: { r2: 0.91, rmse: 0.36, mae: 0.27, coverage: 0.94, importance: [0.41, 0.31, 0.25, 0.16, 0.13] },
-      blind: { r2: 0.77, rmse: 0.61, mae: 0.45, coverage: 0.91, importance: [0.29, 0.26, 0.33, 0.17, 0.10] },
-    },
   },
 ];
 
@@ -93,10 +98,21 @@ export const demoCurves = [
 export const demoFeatures = ["GR", "RES_DEEP", "DT", "RHOB", "NPHI"] as const;
 
 export function demoLogs(well: DemoWell): { logs: LogSample[]; toc: TocSample[]; measured: { depth: number; measured: number }[] } {
-  const phase = well.id === "Theia_1" ? 1.3 : 0;
+  // Goldwyer QC field pack, 1206–1611 m. Protocol B, seed 42, LightGBM defaults.
+  // Only the fold holding out Theia (W005872) predicts these rows. Rock-Eval TOC is sparse.
+  if (well.id === "Theia_1") {
+    const logs: LogSample[] = [];
+    const toc: TocSample[] = [];
+    theia.rows.forEach(({ gr, rhob, nphi, dt, resistivity, measured, lower, prediction, upper }, i) => {
+      const depth = well.from + i * well.step;
+      logs.push({ depth, gr, rhob, nphi, dt, resistivity });
+      toc.push({ depth, measured, lower, prediction, upper });
+    });
+    return { logs, toc, measured: [] };
+  }
   const logs = Array.from({ length: well.count }, (_, i) => {
     const depth = well.from + i * well.step;
-    const shale = 0.5 + 0.32 * Math.sin(i * 0.13 + phase) + 0.16 * Math.cos(i * 0.39);
+    const shale = 0.5 + 0.32 * Math.sin(i * 0.13) + 0.16 * Math.cos(i * 0.39);
     const washout = well.washout && depth >= well.washout.from && depth <= well.washout.to ? well.washout : null;
     return {
       depth,
@@ -111,7 +127,7 @@ export function demoLogs(well: DemoWell): { logs: LogSample[]; toc: TocSample[];
     depth, measured: 0.66 + gr / 43 + 0.29 * Math.cos(i * 0.57) + 0.15 * Math.sin(i * 0.92),
   }));
   const toc = well.run ? measured.map((row, i) => {
-    const prediction = row.measured + 0.36 * Math.sin(i * 0.21 + phase);
+    const prediction = row.measured + 0.36 * Math.sin(i * 0.21);
     return { ...row, prediction, lower: prediction - 0.62, upper: prediction + 0.74 };
   }) : [];
   return { logs, toc, measured: well.run ? [] : measured };

@@ -1,6 +1,6 @@
 export interface TocSample {
   depth: number;
-  measured: number;
+  measured: number | null;
   prediction: number;
   lower: number;
   upper: number;

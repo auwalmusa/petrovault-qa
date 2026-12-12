@@ -1,4 +1,4 @@
-import { Activity, ArrowRight, ChartNoAxesCombined, Check, CircleAlert, Download, FileCheck2, GitCompareArrows, Info, ShieldCheck, Waves } from "lucide-react";
+import { Activity, ArrowRight, ChartNoAxesCombined, Check, CircleAlert, Copy, Download, FileCheck2, GitCompareArrows, Info, LockKeyhole, ShieldCheck, Waves } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { AssuranceBadge } from "../components/AssuranceBadge";
@@ -31,6 +31,53 @@ export function DemoWellPicker() {
   );
 }
 
+const localCommand = "docker compose up -d";
+
+function DemoUpload() {
+  const [copyState, setCopyState] = useState<"Copy" | "Copied" | "Select manually">("Copy");
+
+  async function copyCommand() {
+    try {
+      await navigator.clipboard.writeText(localCommand);
+      setCopyState("Copied");
+    } catch {
+      setCopyState("Select manually");
+    }
+  }
+
+  return (
+    <section className="demo-upload" aria-labelledby="upload-status">
+      <div className="preview-notice">
+        <div>
+          <h2 id="upload-status" className="preview-tag">
+            <Info size={15} className="shrink-0" aria-hidden="true" />
+            STATIC BROWSER PREVIEW — ZERO CLOUD UPLOAD
+          </h2>
+          <p id="upload-policy">Public uploads are disabled by design so proprietary well logs never leave your corporate firewall. Inspect the three pre-staged wells below, or run the local Docker stack to audit and train on your own <code>.las</code> files.</p>
+        </div>
+        <div className="local-run">
+          <div className="flex flex-wrap items-center justify-between gap-x-3">
+            <code className="select-all">{localCommand}</code>
+            <button type="button" aria-label="Copy Docker command" onClick={() => { void copyCommand(); }}>
+              {copyState === "Copied" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+              <span aria-live="polite">{copyState}</span>
+            </button>
+          </div>
+          <p>Local app → top-right toggle → <strong>Live</strong></p>
+        </div>
+      </div>
+      <label className="drop-zone demo-drop-zone" data-testid="las-drop-zone"
+        onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "none"; }}
+        onDrop={(event) => { event.preventDefault(); }}>
+        <input className="sr-only" type="file" accept=".las" disabled aria-label="Choose LAS file" aria-describedby="upload-policy" />
+        <LockKeyhole size={18} aria-hidden="true" />
+        <strong>LAS upload disabled</strong>
+        <span>Read-only</span>
+      </label>
+    </section>
+  );
+}
+
 function WashoutNotice({ washout }: { washout: Washout }) {
   return (
     <div className={`notice ${washout.severity === "severe" ? "notice-error" : "notice-caution"}`}>
@@ -48,6 +95,7 @@ export function DemoQaPage() {
   const interval = depth(well.from, well.from + (well.count - 1) * well.step);
   return (
     <>
+      <DemoUpload />
       <div className="demo-overview">
         <section className="workspace-panel panel-body demo-ingest" aria-labelledby="fixture-heading">
           <div className="panel-lead">
@@ -58,9 +106,9 @@ export function DemoQaPage() {
             </div>
             <span className="badge badge-live"><Check size={13} aria-hidden="true" /> Validated fixture</span>
           </div>
-          <p className="fixture-file"><span>LAS fixture</span><strong>{well.id}.las</strong></p>
+          <div className="mt-4"><DemoWellPicker /></div>
           <dl className="fixture-stats">
-            <div><dt>Depth samples</dt><dd>{well.count}</dd></div>
+            <div><dt>Depth samples</dt><dd>{number.format(well.count)}</dd></div>
             <div><dt>Resolved mnemonics</dt><dd>{well.mnemonics.length}</dd></div>
             <div><dt>Measured interval</dt><dd>{interval}</dd></div>
           </dl>
@@ -78,7 +126,9 @@ export function DemoQaPage() {
             <li><span>Blocked predictor proxies</span><strong>0</strong></li>
             <li><span>Severe washout intervals</span><strong>{well.washout?.severity === "severe" ? 1 : 0}</strong></li>
           </ul>
-          {well.washout ? <WashoutNotice washout={well.washout} /> : <p className="notice notice-success">No washout detected in this fixture window.</p>}
+          {well.washout ? <WashoutNotice washout={well.washout} /> : well.id === "Theia_1"
+            ? <p className="notice notice-caution">Grade C applies to the four-well Goldwyer benchmark. Caliper data is incomplete in this interval.</p>
+            : <p className="notice notice-success">No washout detected in this fixture window.</p>}
         </section>
       </div>
       <section className="workspace-panel panel-body" aria-labelledby="mnemonic-heading">
@@ -102,18 +152,19 @@ export function DemoLogsPage() {
   const { logs, toc, measured } = useMemo(() => demoLogs(well), [well]);
   return (
     <section className="workspace-panel" aria-labelledby="demo-logs-heading">
-      <div className="panel-body border-b border-line">
-        <div className="panel-lead">
-          <span className="panel-symbol"><Waves size={21} aria-hidden="true" /></span>
-          <div>
-            <h2 id="demo-logs-heading" className="panel-heading break-words">{well.id}</h2>
-            <p className="panel-description">{well.source} · {well.count} depth samples · {well.run ? "Blind-well TOC overlay" : "Measured TOC only"}</p>
-          </div>
-          <span className="badge">Fixture preview</span>
-        </div>
-        {well.washout && <div className="mt-4"><WashoutNotice washout={well.washout} /></div>}
+      <div className="demo-log-header">
+        <h2 id="demo-logs-heading" className="panel-heading break-all">{well.id}</h2>
+        <span>{well.source} · {number.format(well.count)} depth samples</span>
+        <span className="font-semibold text-ink">{well.id === "Theia_1" ? "LightGBM · 109 Rock-Eval samples" : well.run ? "Blind-well TOC overlay" : "Measured TOC only"}</span>
+        <span className="badge ml-auto">Fixture preview</span>
       </div>
-      <WellLogTrackViewer key={well.id} logs={logs} toc={toc} measured={measured} alert={well.washout} />
+      <div className="operational-context" data-grade={well.grade} role="status" aria-label="Operational context" aria-atomic="true">
+        <strong>{well.washout ? <CircleAlert size={17} aria-hidden="true" /> : <Info size={17} aria-hidden="true" />}{well.role}</strong>
+        <p>{well.interpretation}</p>
+      </div>
+      {/* Open on the 92 deep assays. Reset depth restores all 109 measurements. */}
+      <WellLogTrackViewer key={well.id} logs={logs} toc={toc} measured={measured} alert={well.washout}
+        initialDepth={well.id === "Theia_1" ? 1470 : undefined} />
     </section>
   );
 }
@@ -164,7 +215,9 @@ export function DemoCvPage() {
       </div>
       <div className="notice notice-caution mt-4">
         <Info size={18} className="mt-0.5 shrink-0" aria-hidden="true" />
-        <p><strong>+{(run.row.r2 - run.blind.r2).toFixed(3)} R² optimism gap.</strong> Row splitting can place nearby depth samples on both sides of a fold.</p>
+        {well.id === "Theia_1"
+          ? <p>Blind-well metrics pool all four Goldwyer wells. Theia_1 alone covered 43 of 109 assays (39.4%). Row-CV and SHAP are illustrative fixtures.</p>
+          : <p><strong>+{(run.row.r2 - run.blind.r2).toFixed(3)} R² optimism gap.</strong> Row splitting can place nearby depth samples on both sides of a fold.</p>}
       </div>
       <section className="workspace-panel panel-body" aria-labelledby="demo-shap-heading">
         <div className="panel-lead">

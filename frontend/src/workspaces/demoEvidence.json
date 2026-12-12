@@ -1,41 +1,41 @@
 {
-  "rawKey": "eae889367dbd483a9cf38788dae55499f1294cb5a3f496f1851e48eb2ffcf4e5",
+  "rawKey": "2940981d734fceee87581a4a33fa87803478046df00931590b35146a795d3917",
   "records": [
     {
       "sequence": 1,
-      "event_id": "c058c22a-ce3f-4f21-9051-8dee9fdce6f1",
+      "event_id": "84901262-9aa5-4a60-9747-a820ae80a61d",
       "actor_id": "rti-demo-service",
       "action": "curves.ingest",
       "resource_type": "ingest_job",
       "resource_id": "3adc48af-359e-4130-b790-7eb2e5def89a",
       "payload_json": {
-        "grade": "B",
+        "grade": "A",
         "well_id": "SYN_WELL_01"
       },
-      "payload_hash": "0a0b5d8a6c811e65989116e9ebf8524ebf663aa63ed70617d1b913db2d5b22a8",
+      "payload_hash": "a2abe21b17c827dd36283f81c9b42477b0f97f56e7f2558c889f20658ee09578",
       "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-      "record_hash": "7067ef0e1e28f431feecb2027c3d5465f1a9121bbbdebbd863e126a6942a452f",
-      "created_at": "2026-12-10T09:00:00.000000Z"
+      "record_hash": "44ae2896c5b0369d517c01e625bd241d218e109372fcae7ba563707c2e92cb77",
+      "created_at": "2026-12-12T09:00:00.000000Z"
     },
     {
       "sequence": 2,
-      "event_id": "20ee54ef-e9a6-41e7-a05c-6e6142c780e4",
+      "event_id": "bdefabb4-92fb-45de-b805-a200ed0a1c34",
       "actor_id": "rti-demo-service",
       "action": "experiment.complete",
       "resource_type": "experiment",
       "resource_id": "393b32f8-d525-4a01-b276-75b9886db411",
       "payload_json": {
-        "grade": "B",
+        "grade": "A",
         "well_id": "SYN_WELL_01"
       },
-      "payload_hash": "0a0b5d8a6c811e65989116e9ebf8524ebf663aa63ed70617d1b913db2d5b22a8",
-      "prev_hash": "7067ef0e1e28f431feecb2027c3d5465f1a9121bbbdebbd863e126a6942a452f",
-      "record_hash": "09e18659364502fdd226989e800013ded51cfcba1fa51804c070856ddd8bfd5c",
-      "created_at": "2026-12-10T09:01:00.000000Z"
+      "payload_hash": "a2abe21b17c827dd36283f81c9b42477b0f97f56e7f2558c889f20658ee09578",
+      "prev_hash": "44ae2896c5b0369d517c01e625bd241d218e109372fcae7ba563707c2e92cb77",
+      "record_hash": "bc3b6aaf6c5ce471497f04e82c88659caa2f8c010bfb5a41ea47566113a247bf",
+      "created_at": "2026-12-12T09:01:00.000000Z"
     },
     {
       "sequence": 3,
-      "event_id": "e65cc7f7-10ee-4eb1-9b30-4d6a55335454",
+      "event_id": "342d60fa-a6c1-482d-be09-16937d7e182a",
       "actor_id": "rti-demo-service",
       "action": "curves.ingest",
       "resource_type": "ingest_job",
@@ -45,71 +45,71 @@
         "well_id": "SYN_WELL_GRADE_D_WASHOUT"
       },
       "payload_hash": "f132e159d7a8cd2480e2ab732f54eea8f68a083c2b00b3805f2ddbc293297591",
-      "prev_hash": "09e18659364502fdd226989e800013ded51cfcba1fa51804c070856ddd8bfd5c",
-      "record_hash": "d762e45e34919041e914edbfd1d078abefdf93de10fde224eef78c5cc93e89b8",
-      "created_at": "2026-12-10T09:02:00.000000Z"
+      "prev_hash": "bc3b6aaf6c5ce471497f04e82c88659caa2f8c010bfb5a41ea47566113a247bf",
+      "record_hash": "2283f9bede333b23fca480634c7ab7cd0b7190f52031f8eb65f8d827a940f077",
+      "created_at": "2026-12-12T09:02:00.000000Z"
     },
     {
       "sequence": 4,
-      "event_id": "b563eb93-91f0-419e-a404-39391a639613",
+      "event_id": "c6edd93f-bc3c-4ad0-bff3-3166c65639c4",
       "actor_id": "rti-demo-service",
       "action": "curves.ingest",
       "resource_type": "ingest_job",
       "resource_id": "0f9ef28a-bad1-4bd4-a03c-b44e84339057",
       "payload_json": {
-        "grade": "A",
+        "grade": "C",
         "well_id": "Theia_1"
       },
-      "payload_hash": "8a3867b293f646ddb64b4864e9d15a844ca264a23c285a8ebbe32d895cd2d93e",
-      "prev_hash": "d762e45e34919041e914edbfd1d078abefdf93de10fde224eef78c5cc93e89b8",
-      "record_hash": "0c09369086740f112cb941d4bd683047c396173f487edad37cde5f3bc2fdf1aa",
-      "created_at": "2026-12-10T09:03:00.000000Z"
+      "payload_hash": "f9fb5f4710ed075c121ce856c96eed46eae9d32adfb36e918beab104e29bf9e1",
+      "prev_hash": "2283f9bede333b23fca480634c7ab7cd0b7190f52031f8eb65f8d827a940f077",
+      "record_hash": "842bc311dc4c8e935c5f309afad87f54c194e74e6118ef14ebdf6ed9a574af3d",
+      "created_at": "2026-12-12T09:03:00.000000Z"
     },
     {
       "sequence": 5,
-      "event_id": "5d38812f-0801-465b-9cd1-b5b639afa747",
+      "event_id": "28cc3799-71f6-4380-acbc-2268b2817cc7",
       "actor_id": "rti-demo-service",
       "action": "experiment.complete",
       "resource_type": "experiment",
       "resource_id": "b4a63a28-4291-4b83-b964-47e9469abd22",
       "payload_json": {
-        "grade": "A",
+        "grade": "C",
         "well_id": "Theia_1"
       },
-      "payload_hash": "8a3867b293f646ddb64b4864e9d15a844ca264a23c285a8ebbe32d895cd2d93e",
-      "prev_hash": "0c09369086740f112cb941d4bd683047c396173f487edad37cde5f3bc2fdf1aa",
-      "record_hash": "78574790b85808ca03c81f66f711684e38c071418ab77e9087da341b76acc716",
-      "created_at": "2026-12-10T09:04:00.000000Z"
+      "payload_hash": "f9fb5f4710ed075c121ce856c96eed46eae9d32adfb36e918beab104e29bf9e1",
+      "prev_hash": "842bc311dc4c8e935c5f309afad87f54c194e74e6118ef14ebdf6ed9a574af3d",
+      "record_hash": "c306398b342e6ef2e4dfe8a9124d632b78bc500d1984beeb6dd25e2a1bc17831",
+      "created_at": "2026-12-12T09:04:00.000000Z"
     }
   ],
   "certificates": {
     "393b32f8-d525-4a01-b276-75b9886db411": {
       "partition_id": "nnpc-rti-demo",
-      "data_grade": "B",
+      "data_grade": "A",
       "experiment_id": "393b32f8-d525-4a01-b276-75b9886db411",
       "well_id": "SYN_WELL_01",
       "demo_fixture": true,
       "ledger_reference": {
         "sequence": 2,
-        "record_hash": "09e18659364502fdd226989e800013ded51cfcba1fa51804c070856ddd8bfd5c"
+        "record_hash": "bc3b6aaf6c5ce471497f04e82c88659caa2f8c010bfb5a41ea47566113a247bf"
       },
       "signature_algorithm": "Ed25519",
-      "signing_key_id": "nnpc-rti-demo-ed25519",
-      "signature": "JbEHBGY/lhlHQVPcgRxK4da5YvF22wwomRrj/1+TRKxvqKFOnDeFRRNwszJGLRA4xdJm9AgGjYO5WlYF3iSKAw=="
+      "signing_key_id": "nnpc-rti-demo-ed25519-v2",
+      "signature": "cWuXjf4pxaBRVMG8kdvhRleLNehO2ccTcRotFyeH8kqLtlfjSpRdqNqAwOVytsaYxvI42D0P/57hgNFxb0/wAw=="
     },
     "b4a63a28-4291-4b83-b964-47e9469abd22": {
       "partition_id": "nnpc-rti-demo",
-      "data_grade": "A",
+      "data_grade": "C",
       "experiment_id": "b4a63a28-4291-4b83-b964-47e9469abd22",
       "well_id": "Theia_1",
       "demo_fixture": true,
       "ledger_reference": {
         "sequence": 5,
-        "record_hash": "78574790b85808ca03c81f66f711684e38c071418ab77e9087da341b76acc716"
+        "record_hash": "c306398b342e6ef2e4dfe8a9124d632b78bc500d1984beeb6dd25e2a1bc17831"
       },
       "signature_algorithm": "Ed25519",
-      "signing_key_id": "nnpc-rti-demo-ed25519",
-      "signature": "nN+myua/W84NLZa21T+Eyxc4XiicxQL+O3zYnmx4p4nsMZbJv4kkCsAFDyQ0NmxCIoWQbG9voSMUspWPOwwACw=="
+      "signing_key_id": "nnpc-rti-demo-ed25519-v2",
+      "signature": "kiDfXJ8Ue5JkbKm6RKijSIGBksDdIaAs0y06888z0UZId0oWPdE/aMMuBhDURotQemYV68K0psA8ukVHEultBQ=="
     }
   }
 }

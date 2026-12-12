@@ -15,7 +15,7 @@ export function WorkspaceView({ workspace, children }: { workspace: Workspace; c
           <h1>{workspace.title}</h1>
           <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted">{workspace.description}</p>
         </div>
-        {mode === "demo" && <DemoWellPicker />}
+        {mode === "demo" && workspace.path !== "/ingest" && <DemoWellPicker />}
       </header>
       {children}
     </article>

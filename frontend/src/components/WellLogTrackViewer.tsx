@@ -12,6 +12,7 @@ interface Curve {
   name: string;
   color: string;
   dashed?: boolean;
+  sampleRadius?: number;
   values: readonly Point[];
   scale: (value: number) => number;
 }
@@ -42,8 +43,9 @@ function line<T extends DepthSample>(
 function getTracks(logs: readonly LogSample[], toc: readonly TocSample[], measured: readonly MeasuredSample[]): Track[] {
   const rhob = linear(1.9, 2.9);
   const nphi = linear(0.5, -0.1);
+  const grMax = logs.some(({ gr }) => gr > 150) ? 350 : 150;
   const tracks: Track[] = logs.length ? [
-    { title: "GR", scale: "0 – 150 API", curves: [line(logs, (row) => row.gr, "GR", "#8ce3a4", linear(0, 150))] },
+    { title: "GR", scale: `0 – ${String(grMax)} API`, curves: [line(logs, (row) => row.gr, "GR", "#8ce3a4", linear(0, grMax))] },
     { title: "RHOB / NPHI", scale: "1.9–2.9 g/cm³ · 0.5–−0.1 v/v", curves: [
       line(logs, (row) => row.rhob, "RHOB", "#ffba79", rhob),
       line(logs, (row) => row.nphi, "NPHI", "#78d9f2", nphi),
@@ -57,12 +59,15 @@ function getTracks(logs: readonly LogSample[], toc: readonly TocSample[], measur
   let min = 0;
   let max = 6;
   for (const row of toc) {
-    min = Math.min(min, Math.floor(Math.min(row.lower, row.measured, row.prediction)));
-    max = Math.max(max, Math.ceil(Math.max(row.upper, row.measured, row.prediction)));
+    min = Math.min(min, Math.floor(Math.min(row.lower, row.measured ?? 0, row.prediction)));
+    max = Math.max(max, Math.ceil(Math.max(row.upper, row.measured ?? 0, row.prediction)));
   }
   for (const row of measured) max = Math.max(max, Math.ceil(row.measured));
   const tocScale = linear(min, max);
-  const measuredCurve = line(toc.length ? toc : measured, (row) => row.measured, "Measured", "#f1f9f5", tocScale);
+  const assays = toc.length ? toc.flatMap(({ depth, measured }) => measured === null ? [] : [{ depth, measured }]) : measured;
+  const measuredCurve = line(assays, (row) => row.measured, "Measured", "#f1f9f5", tocScale);
+  // Sparse assays are points. Never interpolate across unsampled depths.
+  if (assays.length < toc.length && toc[0] && toc[1]) measuredCurve.sampleRadius = (toc[1].depth - toc[0].depth) / 2;
   tracks.push({ title: "TOC", scale: `${String(min)} – ${String(max)} wt%`, curves: toc.length ? [
     measuredCurve,
     line(toc, (row) => row.prediction, "Prediction", "#60e4bf", tocScale, true),
@@ -70,7 +75,7 @@ function getTracks(logs: readonly LogSample[], toc: readonly TocSample[], measur
   return tracks;
 }
 
-function nearest(values: readonly Point[], depth: number) {
+function nearest({ values, sampleRadius }: Curve, depth: number) {
   let start = 0;
   let end = values.length - 1;
   while (start < end) {
@@ -80,7 +85,8 @@ function nearest(values: readonly Point[], depth: number) {
   }
   const left = values[start - 1];
   const right = values[start];
-  return left && right && depth - left[1] < right[1] - depth ? left : right;
+  const sample = left && right && depth - left[1] < right[1] - depth ? left : right;
+  return sample && sampleRadius !== undefined && Math.abs(sample[1] - depth) > sampleRadius ? undefined : sample;
 }
 
 function visibleRows<T>(rows: readonly T[], depth: (row: T) => number, [from, to]: DepthRange) {
@@ -96,6 +102,7 @@ function drawTrack(track: Track, index: number, width: number, range: DepthRange
   const point = ([value, depth]: Point) => `${x(value).toFixed(2)},${y(depth).toFixed(2)}`;
   const paths = track.curves.map((curve) => {
     const samples = visibleRows(curve.values, (sample) => sample[1], range);
+    if (curve.sampleRadius) return samples.map(([value, depth]) => `M${point([curve.scale(value), depth])}h0.1`).join("");
     const path = samples.map(([value, depth]) => point([curve.scale(value), depth])).join("L");
     // A single sample is visible as a short stroke.
     return path && (samples.length === 1 ? `M${path}h0.1` : `M${path}`);
@@ -130,15 +137,17 @@ function depthTicks([from, to]: DepthRange) {
   return Array.from({ length: Math.max(0, Math.floor((to - first) / step) + 1) }, (_, i) => first + i * step);
 }
 
-export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, alert }: {
+export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, alert, initialDepth }: {
   logs?: readonly LogSample[]; toc: readonly TocSample[]; measured?: readonly MeasuredSample[]; alert?: LogAlert | null;
+  initialDepth?: number | undefined;
 }) {
   const clipId = useId();
   const referenceRows = logs.length ? logs : toc;
   const first = referenceRows[0]?.depth ?? 0;
   const last = referenceRows.at(-1)?.depth ?? first;
   const full: DepthRange = last > first ? [first, last] : [first - 0.5, first + 0.5];
-  const [range, setRange] = useState<DepthRange>(full);
+  const [range, setRange] = useState<DepthRange>(() =>
+    initialDepth !== undefined && initialDepth > first && initialDepth < last ? [initialDepth, last] : full);
   const [cursorState, setCursor] = useState<{ depth: number; x: number | null } | null>(null);
   const drag = useRef<{ pointer: number; y: number; range: DepthRange } | null>(null);
   const tracks = useMemo(() => getTracks(logs, toc, measured), [logs, toc, measured]);
@@ -276,7 +285,7 @@ export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, 
                   {drawing?.band && <path d={drawing.band} className={track.title === "TOC" ? "interval-band" : "crossover-band"} />}
                   {track.curves.map((curve, i) => (
                     <path key={curve.name} d={drawing?.paths[i]} fill="none" stroke={curve.color}
-                      strokeWidth={1.5} strokeDasharray={curve.dashed ? "5 3" : undefined}
+                      strokeWidth={curve.sampleRadius ? 4 : 1.5} strokeDasharray={curve.dashed ? "5 3" : undefined}
                       strokeLinecap="round" vectorEffect="non-scaling-stroke" />
                   ))}
                 </g>
@@ -290,7 +299,7 @@ export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, 
                 <line x1={cursorState.x} x2={cursorState.x} y1={plotTop} y2={plotTop + plotHeight} className="depth-crosshair cursor-guide" />
               )}
               {tracks.flatMap((track, i) => track.curves.map((curve) => {
-                const sample = nearest(curve.values, cursor);
+                const sample = nearest(curve, cursor);
                 if (!sample) return null;
                 const x = depthWidth + i * width + 8 + curve.scale(sample[0]) * (width - 16);
                 return (
@@ -306,9 +315,10 @@ export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, 
         {tracks.flatMap((track) => track.curves.map((curve) => (
           <span key={curve.name} className="inline-flex items-center gap-1.5">
             <svg width="20" height="10" aria-hidden="true">
-              <path d="M0 5H20" stroke={curve.color} strokeWidth={2} strokeDasharray={curve.dashed ? "5 3" : undefined} />
+              {curve.sampleRadius ? <circle cx={10} cy={5} r={2.5} fill={curve.color} /> :
+                <path d="M0 5H20" stroke={curve.color} strokeWidth={2} strokeDasharray={curve.dashed ? "5 3" : undefined} />}
             </svg>
-            {curve.name}{cursor !== null && <strong>{nearest(curve.values, cursor)?.[0].toFixed(2)}</strong>}
+            {curve.name}{cursor !== null && <strong>{nearest(curve, cursor)?.[0].toFixed(2) ?? "—"}</strong>}
           </span>
         )))}
         {logs.length > 0 && <span className="legend-band legend-crossover">Density–neutron crossover</span>}

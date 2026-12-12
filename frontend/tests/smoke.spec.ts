@@ -399,7 +399,8 @@ test("runs all demo workspaces offline and gates Grade D across the selected wel
   await page.goto("/");
   const strip = page.getByLabel("Context and KPIs");
   await expect(strip).toContainText("nnpc-rti-demo");
-  await expect(strip).toContainText("Grade B");
+  await expect(strip).toContainText("Theia_1");
+  await expect(strip).toContainText("Grade C");
   await expect(strip).toContainText("Verified");
   await context.setOffline(true);
   await page.getByLabel("Demo well").selectOption("SYN_WELL_GRADE_D_WASHOUT");

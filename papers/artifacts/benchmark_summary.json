@@ -67,7 +67,7 @@
     "fig_goldwyer_depth_profile_Nicolay_1.png": "6840769907ed276b9942f8c73d08bf7bb0c2c5060c551e8a0d73d03cf6f2bddd",
     "fig_goldwyer_depth_profile_Solanum_1.png": "78386572c2227e91b27b13e2160fb16fe936d41326d796485ef8dfe5c1dad60d",
     "fig_goldwyer_depth_profile_Theia_1.png": "d467f2a14205baea16b394b6122ac175a9f8dd0cd888f8cfa6aff22d8451475a",
-    "fig_goldwyer_raw_preflight_qc.png": "fa21669a078d016f462e664a0206948c665853f863f8a5b09c1bce7d07306dea",
+    "fig_goldwyer_raw_preflight_qc.png": "6e57468455da49587693fdad3791b88e14d10bc189c1d451accc37a490ecc083",
     "fig_goldwyer_shap_global.png": "1c6c10273105d542ebb70fb6ab88b4db2b659c56eb5a479128a4b5c879429256",
     "fig_goldwyer_shap_per_well.png": "e0c0a6325a94487e1092ea34bb5f0f842ee1548b8a5ce2b393035446384b6808",
     "metrics.json": "dd0c2505572aaa32332003a9278d8faeab94e10790551e5e7d0df54180ac1835",
@@ -75,7 +75,7 @@
     "staging_manifest.json": "94a66b9ff10db3e43204c5ce0f553300e4e3432defa0685ef1b4fbed146e8a01",
     "table_goldwyer_dual_protocol.tex": "d2a125f8fdf21f95754350fcdc4cb35c4115c93c1065e726264740bd67695685",
     "table_goldwyer_per_well.tex": "94f60c300776cf1399dd6ec0eb7b73b56c6c7ca87fe50a2e0a00c0c5f9ed9cb9",
-    "table_goldwyer_raw_preflight.tex": "02d312a43eae419f7527d3529ec838e625558c6f6e1866afdc13130dde204d95",
+    "table_goldwyer_raw_preflight.tex": "2351654d4162e8f72dd69f7204ddbb7d6e81355473f578939e872bf95cbe94db",
     "table_goldwyer_shap.tex": "2e507fe10a79978f68adb4e6564a53a0bdd82a6f7df1be81198e7741c29e85b2",
     "table_goldwyer_staging.tex": "5663c3da60f3f27d33da50d5254103343b54ccfd7f41f607c2c31d491e3e8f2f"
   }

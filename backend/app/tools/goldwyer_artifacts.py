@@ -228,7 +228,7 @@ def staging_table(raw: Sequence[StagedWell], qc: Sequence[StagedWell]) -> str:
 
 def raw_preflight_table(gate: RedTeamGateResult, protocol: str,
                         wells: Sequence[LoadedWell]) -> str:
-    """Raw-run Red-Team preflight outcome: bounds per column and washouts per well."""
+    """Raw-run preflight borehole QA outcome: bounds per column and washouts per well."""
     rows: list[list[str]] = []
     for column, stats in gate.checks.physical_bounds.column_stats.items():
         rows.append([latex_escape(column), "physical bounds",
@@ -240,7 +240,7 @@ def raw_preflight_table(gate: RedTeamGateResult, protocol: str,
                      f"{severe}/{severities.count('moderate')}/{severities.count('minor')}",
                      "FAIL" if severe else "pass"])
     return _table(
-        f"goldwyer_raw_preflight Red-Team preflight (Protocol {protocol}): Data Grade "
+        f"goldwyer_raw_preflight preflight borehole QA gate (Protocol {protocol}): Data Grade "
         f"{gate.data_grade}, blocking codes: {', '.join(gate.blocking_codes) or 'none'}",
         "tab:goldwyer-raw-preflight", "llrl", ["Item", "Check", "Count", "Result"], rows,
     )
@@ -445,6 +445,6 @@ def raw_preflight_figure(wells: Sequence[LoadedWell], staged: Sequence[StagedWel
             handles.setdefault(label, handle)
     fig.legend(list(handles.values()), list(handles), loc="lower center", ncol=3,
                fontsize=6.5, frameon=False, bbox_to_anchor=(0.5, -0.03))
-    fig.suptitle("goldwyer_raw_preflight: Red-Team preflight defects (Data Grade D)",
+    fig.suptitle("goldwyer_raw_preflight: preflight borehole QA defects (Data Grade D)",
                  fontsize=9)
     return save_figure(fig, path)

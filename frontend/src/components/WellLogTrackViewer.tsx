@@ -40,19 +40,25 @@ function line<T extends DepthSample>(
   return { name, color, scale, dashed, values: rows.map((row) => [read(row), row.depth]) };
 }
 
-function getTracks(logs: readonly LogSample[], toc: readonly TocSample[], measured: readonly MeasuredSample[]): Track[] {
+function getTracks(logs: readonly LogSample[], toc: readonly TocSample[], measured: readonly MeasuredSample[], splitPorosity: boolean): Track[] {
   const rhob = linear(1.9, 2.9);
   const nphi = linear(0.5, -0.1);
   const grMax = logs.some(({ gr }) => gr > 150) ? 350 : 150;
+  const density = line(logs, (row) => row.rhob, "RHOB", "var(--color-rhob)", rhob);
+  const neutron = line(logs, (row) => row.nphi, "NPHI", "var(--color-nphi)", nphi, true);
+  const porosity: Track[] = splitPorosity ? [
+    { title: "RHOB", scale: "1.9–2.9 g/cm³", curves: [density] },
+    { title: "NPHI", scale: "0.5–−0.1 v/v", curves: [neutron] },
+  ] : [{
+    title: "RHOB / NPHI", scale: "1.9–2.9 g/cm³ · 0.5–−0.1 v/v", curves: [density, neutron],
+    band: logs.map((row) => [[rhob(row.rhob), row.depth], [nphi(row.nphi), row.depth]]),
+  }];
   const tracks: Track[] = logs.length ? [
-    { title: "GR", scale: `0 – ${String(grMax)} API`, curves: [line(logs, (row) => row.gr, "GR", "#8ce3a4", linear(0, grMax))] },
-    { title: "RHOB / NPHI", scale: "1.9–2.9 g/cm³ · 0.5–−0.1 v/v", curves: [
-      line(logs, (row) => row.rhob, "RHOB", "#ffba79", rhob),
-      line(logs, (row) => row.nphi, "NPHI", "#78d9f2", nphi),
-    ], band: logs.map((row) => [[rhob(row.rhob), row.depth], [nphi(row.nphi), row.depth]]) },
-    { title: "DT", scale: "40 – 160 μs/ft", curves: [line(logs, (row) => row.dt, "DT", "#d5b0ff", linear(40, 160))] },
+    { title: "GR", scale: `0 – ${String(grMax)} API`, curves: [line(logs, (row) => row.gr, "GR", "var(--color-gr)", linear(0, grMax))] },
+    ...porosity,
+    { title: "DT", scale: "40 – 160 μs/ft", curves: [line(logs, (row) => row.dt, "DT", "var(--color-dt)", linear(40, 160))] },
     { title: "RES", scale: "0.1 – 1,000 Ω·m · log₁₀", curves: [
-      line(logs, (row) => row.resistivity, "RES", "#f5d97e", (value) => linear(-1, 3)(Math.log10(value))),
+      line(logs, (row) => row.resistivity, "RES", "var(--color-res)", (value) => linear(-1, 3)(Math.log10(value))),
     ] },
   ] : [];
 
@@ -65,12 +71,12 @@ function getTracks(logs: readonly LogSample[], toc: readonly TocSample[], measur
   for (const row of measured) max = Math.max(max, Math.ceil(row.measured));
   const tocScale = linear(min, max);
   const assays = toc.length ? toc.flatMap(({ depth, measured }) => measured === null ? [] : [{ depth, measured }]) : measured;
-  const measuredCurve = line(assays, (row) => row.measured, "Measured", "#f1f9f5", tocScale);
+  const measuredCurve = line(assays, (row) => row.measured, "Measured", "var(--color-measured)", tocScale);
   // Sparse assays are points. Never interpolate across unsampled depths.
   if (assays.length < toc.length && toc[0] && toc[1]) measuredCurve.sampleRadius = (toc[1].depth - toc[0].depth) / 2;
   tracks.push({ title: "TOC", scale: `${String(min)} – ${String(max)} wt%`, curves: toc.length ? [
+    line(toc, (row) => row.prediction, "Prediction", "var(--color-predicted)", tocScale),
     measuredCurve,
-    line(toc, (row) => row.prediction, "Prediction", "#60e4bf", tocScale, true),
   ] : [measuredCurve], band: toc.map((row) => [[tocScale(row.lower), row.depth], [tocScale(row.upper), row.depth]]) });
   return tracks;
 }
@@ -137,9 +143,10 @@ function depthTicks([from, to]: DepthRange) {
   return Array.from({ length: Math.max(0, Math.floor((to - first) / step) + 1) }, (_, i) => first + i * step);
 }
 
-export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, alert, initialDepth }: {
+export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, alert, initialDepth, splitPorosity = false }: {
   logs?: readonly LogSample[]; toc: readonly TocSample[]; measured?: readonly MeasuredSample[]; alert?: LogAlert | null;
   initialDepth?: number | undefined;
+  splitPorosity?: boolean;
 }) {
   const clipId = useId();
   const referenceRows = logs.length ? logs : toc;
@@ -150,7 +157,7 @@ export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, 
     initialDepth !== undefined && initialDepth > first && initialDepth < last ? [initialDepth, last] : full);
   const [cursorState, setCursor] = useState<{ depth: number; x: number | null } | null>(null);
   const drag = useRef<{ pointer: number; y: number; range: DepthRange } | null>(null);
-  const tracks = useMemo(() => getTracks(logs, toc, measured), [logs, toc, measured]);
+  const tracks = useMemo(() => getTracks(logs, toc, measured, splitPorosity), [logs, toc, measured, splitPorosity]);
   const width = logs.length ? trackWidth : 620;
   const plotWidth = depthWidth + tracks.length * width;
   const drawings = useMemo(() => tracks.map((track, index) => drawTrack(track, index, width, range)), [tracks, width, range]);
@@ -304,7 +311,7 @@ export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, 
                 const x = depthWidth + i * width + 8 + curve.scale(sample[0]) * (width - 16);
                 return (
                   <circle key={curve.name} cx={x} cy={y(cursor)} r={3.2} fill={curve.color}
-                    stroke="#11231e" strokeWidth={1} clipPath={`url(#${clipId}-${String(i)})`} />
+                    stroke="var(--color-white)" strokeWidth={1} clipPath={`url(#${clipId}-${String(i)})`} />
                 );
               }))}
             </g>
@@ -321,8 +328,8 @@ export function WellLogTrackViewer({ logs = noLogs, toc, measured = noMeasured, 
             {curve.name}{cursor !== null && <strong>{nearest(curve, cursor)?.[0].toFixed(2) ?? "—"}</strong>}
           </span>
         )))}
-        {logs.length > 0 && <span className="legend-band legend-crossover">Density–neutron crossover</span>}
-        {toc.length > 0 && <span className="legend-band">90% conformal interval</span>}
+        {logs.length > 0 && !splitPorosity && <span className="legend-band legend-crossover">Density–neutron crossover</span>}
+        {toc.length > 0 && <span className="legend-band">90% conformal bands (lower bound, prediction, upper bound)</span>}
         {alert && <span className="legend-band legend-washout capitalize">{alert.severity} washout</span>}
       </div>
     </div>

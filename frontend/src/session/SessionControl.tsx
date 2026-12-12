@@ -180,7 +180,7 @@ export function SessionControl() {
             <input className="session-input" name="accessToken" type="password" autoComplete="off" required />
             <span className="text-xs font-normal text-muted">RS256 Bearer token from your PetroVault issuer</span>
           </label>
-          {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
+          {error && <p className="text-sm text-grade-d" role="alert">{error}</p>}
           <div className="mt-1 flex flex-wrap justify-end gap-2">
             {partitionId && (
               <button

@@ -20,7 +20,7 @@ export function ShapImportance({ features }: { features: readonly FeatureImporta
         return (
           <g key={feature.name}>
             <text x={plotLeft - 10} y={rowY(i)} dy="0.35em" textAnchor="end">{feature.name}</text>
-            <rect x={plotLeft} y={rowY(i) - 7} width={width} height={14} rx={2} fill="#177357" />
+            <rect x={plotLeft} y={rowY(i) - 7} width={width} height={14} rx={2} fill="var(--color-accent)" />
             <text x={plotLeft + width + 8} y={rowY(i)} dy="0.35em">{feature.meanAbs.toPrecision(3)}</text>
           </g>
         );
@@ -73,7 +73,7 @@ export function ShapBeeswarm({ features, values }: {
             <text x={plotLeft - 10} y={rowY(i)} dy="0.35em" textAnchor="end">{feature.name}</text>
             {points.map(({ x, offset, value }, j) => (
               <circle key={j} cx={x} cy={rowY(i) + offset} r={2.4}
-                fill={value < 0 ? "#ad582a" : "#126e5d"} opacity={0.72} />
+                fill={value < 0 ? "var(--color-muted)" : "var(--color-accent)"} opacity={0.72} />
             ))}
           </g>
         );

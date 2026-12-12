@@ -76,7 +76,7 @@ test("navigates all workspaces and synchronizes SVG track depth", async ({ page 
   });
   await page.goto("/");
   await expect(page).toHaveURL(/\/ingest$/);
-  await expect(page.getByRole("heading", { name: "LAS Upload & Red-Team QA Inspector" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "LAS Upload & Preflight QA Inspector" })).toBeVisible();
   const nav = page.getByRole("navigation", { name: "Workspaces" });
   await nav.getByRole("link", { name: "Well Logs" }).click();
   await expect(nav.getByRole("link", { name: "Well Logs" })).toHaveAttribute("aria-current", "page");

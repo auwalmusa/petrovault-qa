@@ -1,18 +1,22 @@
-﻿# PetroVault-QA
+# PetroVault-QA
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25076662.svg)](https://doi.org/10.5281/zenodo.25076662)
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-petrovault--qa.netlify.app-0F766E)](https://petrovault-qa.netlify.app)
+How well does a model trained on wireline logs generalise to a well it has never seen? PetroVault-QA checks LAS and CSV inputs, screens predictors for target leakage and evaluates total organic carbon predictions on held-out wells.
 
-Air-gap-ready quality assurance for well-log machine learning: LAS/CSV curve QC, a
-target-leakage firewall, blind-well cross-validation with conformal prediction intervals,
-a SHA-256 hash-chained audit ledger, and signed exports.
+[Explore the static demo](https://petrovault-qa.netlify.app) · [Archived software](https://doi.org/10.5281/zenodo.25076662) · [Citation](CITATION.cff) · [Automated checks](https://github.com/auwalmusa/petrovault-qa/actions)
 
-## Demo vs. Live
+## Read the benchmark
 
-- **Demo:** [petrovault-qa.netlify.app](https://petrovault-qa.netlify.app) is a static browser
-  preview. It opens on real Goldwyer `Theia_1` curves: 2,657 wireline samples, with 90% conformal
-  bands (lower bound, prediction, upper bound) covering 43/109 = 39.4% of blind-well assays.
-- **Live:** custom `.las` uploads and ML training run strictly on-premise via local Docker.
+The demo opens the Goldwyer Formation well `Theia_1` with **2,657 wireline samples**. Its 90% conformal bands (lower bound, prediction, upper bound) covered **43 of 109** blind-well assays, or **39.4%**. That gap between nominal and observed coverage is a reason to examine how the model transfers between wells.
+
+| Task | Where to start |
+| --- | --- |
+| Inspect the curves and compare predictions with assays | [Browser preview](https://petrovault-qa.netlify.app) using the [bundled data](frontend/src/workspaces/theia.json) |
+| Upload a custom LAS file or train a model | Run the software on premises using Docker and the [installation guide](deploy/AIRGAP_INSTALL.md) |
+| Review data quality, validation and audit records | [Technical specification](docs/SPEC.md) and [test suite](backend/tests) |
+
+## Verification and releases
+
+Use the [CI workflow](.github/workflows/ci.yml) and [OpenAPI checks](.github/workflows/openapi-check.yml) to review a revision. Record the release or commit, input wells and held-out well when reporting results. Follow the [deployment runbook](deploy/README.md) for packaging, verification and rollback.
 
 ## Documentation
 
@@ -20,7 +24,7 @@ a SHA-256 hash-chained audit ledger, and signed exports.
 |----------|----------|
 | [docs/SPEC.md](docs/SPEC.md) | Engineering specification (authoritative contract) |
 | [docs/openapi.json](docs/openapi.json) | API contract |
-| [docs/architecture.md](docs/architecture.md) | C4 context, container and pipeline views; runtime reference |
+| [docs/architecture.md](docs/architecture.md) | C4 context, container and pipeline views and runtime reference |
 | [docs/security.md](docs/security.md) | STRIDE threat model, trust boundaries, supply-chain controls |
 | [docs/osdu.md](docs/osdu.md) | OSDU WellLog mapping and integration patterns |
 | [deploy/README.md](deploy/README.md) | Deployment packaging, Helm, rollback |
